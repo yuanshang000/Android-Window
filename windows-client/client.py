@@ -1,5 +1,4 @@
 import json
-import os
 import queue
 import socket
 import struct
@@ -8,7 +7,6 @@ import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext
-
 
 FRAME_JSON = 1
 FRAME_FILE_BYTES = 2
@@ -68,8 +66,9 @@ class ClientApp:
         self.connected_socket: socket.socket | None = None
         self.frame_socket: FrameSocket | None = None
         self.receive_thread: threading.Thread | None = None
-        self.is_connected = False
         self.incoming_file_state: IncomingFileState | None = None
+        self.is_connected = False
+
         self.log_queue: queue.Queue[str] = queue.Queue()
         self.received_folder = Path(__file__).resolve().parent / "received_files"
         self.received_folder.mkdir(parents=True, exist_ok=True)
@@ -97,14 +96,14 @@ class ClientApp:
         self.disconnect_button = tk.Button(connection_frame, text="断开", command=self.disconnect, state=tk.DISABLED)
         self.disconnect_button.pack(side=tk.LEFT)
 
-        file_frame = tk.Frame(self.root_window)
-        file_frame.pack(fill=tk.X, padx=12, pady=6)
+        action_frame = tk.Frame(self.root_window)
+        action_frame.pack(fill=tk.X, padx=12, pady=6)
 
-        self.send_file_button = tk.Button(file_frame, text="发送文件", command=self.send_file, state=tk.DISABLED)
+        self.send_file_button = tk.Button(action_frame, text="发送文件", command=self.send_file, state=tk.DISABLED)
         self.send_file_button.pack(side=tk.LEFT)
 
         self.send_clipboard_button = tk.Button(
-            file_frame,
+            action_frame,
             text="发送剪贴板",
             command=self.send_clipboard,
             state=tk.DISABLED,
@@ -144,6 +143,7 @@ class ClientApp:
         self.is_connected = connected
         self.connect_button.config(state=tk.DISABLED if connected else tk.NORMAL)
         self.disconnect_button.config(state=tk.NORMAL if connected else tk.DISABLED)
+
         send_state = tk.NORMAL if connected else tk.DISABLED
         self.send_file_button.config(state=send_state)
         self.send_clipboard_button.config(state=send_state)
@@ -152,11 +152,13 @@ class ClientApp:
     def connect_to_server(self) -> None:
         if self.is_connected:
             return
+
         ip_address = self.ip_entry.get().strip()
         port_text = self.port_entry.get().strip()
         if not ip_address or not port_text:
             messagebox.showerror("错误", "请输入 IP 和端口")
             return
+
         try:
             port_number = int(port_text)
         except ValueError:
@@ -174,7 +176,22 @@ class ClientApp:
             self.log(f"已连接 {ip_address}:{port_number}")
             self.send_json({"type": "hello", "role": "windows_client"})
         except Exception as connection_error:
-            messagebox.showerror("连接失败", str(connection_error))
+            error_text = str(connection_error)
+            if "timed out" in error_text.lower():
+                hint = (
+                    "连接超时。\n\n"
+                    "请优先使用手机 App 显示的热点局域网 IP（通常是 192.168.x.x），\n"
+                    "不要用蜂窝网 IP。\n\n"
+                    "注意：仅输入 IP:端口 不能让电脑自动加入热点。\n"
+                    "请先在 Windows 系统里手动连上手机热点。\n\n"
+                    "请确认：\n"
+                    "1) 电脑已连接手机热点\n"
+                    "2) 手机端状态是“监听中”\n"
+                    "3) 端口一致（例如 5050）"
+                )
+                messagebox.showerror("连接失败", hint)
+            else:
+                messagebox.showerror("连接失败", error_text)
 
     def disconnect(self) -> None:
         if self.connected_socket:
@@ -182,6 +199,7 @@ class ClientApp:
                 self.connected_socket.close()
             except OSError:
                 pass
+
         self.connected_socket = None
         self.frame_socket = None
         self.incoming_file_state = None
@@ -208,9 +226,11 @@ class ClientApp:
             clipboard_text = self.root_window.clipboard_get().strip()
         except tk.TclError:
             clipboard_text = ""
+
         if not clipboard_text:
             messagebox.showinfo("提示", "剪贴板为空")
             return
+
         self.send_json({"type": "clipboard", "text": clipboard_text, "from": "windows"})
         self.log("已发送剪贴板内容")
 
@@ -218,6 +238,7 @@ class ClientApp:
         file_path = filedialog.askopenfilename()
         if not file_path:
             return
+
         if not self.frame_socket:
             messagebox.showerror("错误", "未连接")
             return
@@ -260,25 +281,28 @@ class ClientApp:
         if message_type == "hello":
             self.log(f"对端握手: {payload}")
             return
+
         if message_type == "text":
-            text_content = payload.get("text", "")
-            self.log(f"手机: {text_content}")
+            self.log(f"手机: {payload.get('text', '')}")
             return
+
         if message_type == "clipboard":
             text_content = payload.get("text", "")
             self.log(f"手机剪贴板: {text_content}")
             self.root_window.clipboard_clear()
             self.root_window.clipboard_append(text_content)
             return
+
         if message_type == "file_meta":
             file_name = payload.get("name", "unknown.bin")
             file_size = int(payload.get("size", 0))
             transfer_id = payload.get("transferId", f"remote-{int(time.time())}")
-            output_path = self.received_folder / file_name
-            output_path = self.make_unique_path(output_path)
+
+            output_path = self.make_unique_path(self.received_folder / file_name)
             self.incoming_file_state = IncomingFileState(file_name, file_size, transfer_id, output_path)
             self.log(f"开始接收文件: {file_name} ({file_size} bytes)")
             return
+
         if message_type == "file_done":
             transfer_id = payload.get("transferId", "")
             if self.incoming_file_state and self.incoming_file_state.transfer_id == transfer_id:
@@ -289,9 +313,9 @@ class ClientApp:
                 )
                 self.incoming_file_state = None
             return
+
         if message_type == "error":
             self.log(f"对端错误: {payload.get('message', '')}")
-            return
 
     def handle_file_bytes(self, payload_bytes: bytes) -> None:
         if not self.incoming_file_state:
@@ -318,6 +342,7 @@ class ClientApp:
     def make_unique_path(target_path: Path) -> Path:
         if not target_path.exists():
             return target_path
+
         stem = target_path.stem
         suffix = target_path.suffix
         parent = target_path.parent

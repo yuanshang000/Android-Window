@@ -3,11 +3,14 @@ package com.example.hotspotserver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
+import android.provider.Settings
 import android.provider.OpenableColumns
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.example.hotspotserver.databinding.ActivityMainBinding
 import kotlinx.coroutines.CoroutineScope
@@ -23,6 +26,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
@@ -39,6 +43,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
     private var session: ClientSession? = null
@@ -58,9 +63,9 @@ class MainActivity : AppCompatActivity() {
 
         binding.startButton.setOnClickListener { startServer() }
         binding.stopButton.setOnClickListener { stopServer() }
+        binding.pickFileButton.setOnClickListener { pickFileLauncher.launch("*/*") }
         binding.sendMessageButton.setOnClickListener { sendTextMessage() }
         binding.sendClipboardButton.setOnClickListener { sendClipboard() }
-        binding.pickFileButton.setOnClickListener { pickFileLauncher.launch("*/*") }
 
         updateNetworkInfo()
         appendLog("准备就绪")
@@ -72,43 +77,40 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun updateNetworkInfo() {
-        val address = findDeviceIpv4Address() ?: "未获取到 IPv4"
-        binding.ipTextView.text = "IP: $address"
-    }
-
-    private fun setRunningUiState(running: Boolean) {
-        binding.startButton.isEnabled = !running
-        binding.stopButton.isEnabled = running
-    }
-
-    private fun setSessionUiState(connected: Boolean) {
-        binding.pickFileButton.isEnabled = connected
-        binding.sendMessageButton.isEnabled = connected
-        binding.sendClipboardButton.isEnabled = connected
-    }
-
     private fun startServer() {
         if (acceptJob != null) {
             return
         }
+
         val portText = binding.portEditText.text?.toString()?.trim().orEmpty()
-        val portNumber = portText.toIntOrNull()
-        if (portNumber == null || portNumber <= 0 || portNumber > 65535) {
+        val port = portText.toIntOrNull()
+        if (port == null || port !in 1..65535) {
             appendLog("端口无效")
             return
         }
 
-        setRunningUiState(true)
+        val candidates = findDeviceIpv4Candidates()
+        if (!hasUsableLanCandidate(candidates)) {
+            appendLog("未检测到可用局域网，请先开启热点或连接同一 Wi-Fi")
+            showNetworkSetupDialog()
+            return
+        }
+
+        setRunningUiState(running = true)
         binding.statusTextView.text = "状态: 启动中"
 
         acceptJob = activityScope.launch(Dispatchers.IO) {
             try {
-                serverSocket = ServerSocket(portNumber)
+                serverSocket = ServerSocket(port)
+
                 withContext(Dispatchers.Main) {
                     updateNetworkInfo()
-                    binding.statusTextView.text = "状态: 监听中 $portNumber"
-                    appendLog("服务端启动: 0.0.0.0:$portNumber")
+                    val candidates = findDeviceIpv4Candidates()
+                    if (candidates.isNotEmpty()) {
+                        appendLog("可用 IPv4: ${candidates.joinToString { "${it.address}(${it.interfaceName})" }}")
+                    }
+                    binding.statusTextView.text = "状态: 监听中 $port"
+                    appendLog("服务端启动: 0.0.0.0:$port")
                 }
 
                 while (true) {
@@ -127,7 +129,7 @@ class MainActivity : AppCompatActivity() {
                     serverSocket?.closeQuietly()
                     serverSocket = null
                     acceptJob = null
-                    setRunningUiState(false)
+                    setRunningUiState(running = false)
                     if (session == null) {
                         binding.statusTextView.text = "状态: 未启动"
                     }
@@ -142,7 +144,7 @@ class MainActivity : AppCompatActivity() {
         serverSocket?.closeQuietly()
         serverSocket = null
         detachClient()
-        setRunningUiState(false)
+        setRunningUiState(running = false)
         binding.statusTextView.text = "状态: 未启动"
     }
 
@@ -150,10 +152,11 @@ class MainActivity : AppCompatActivity() {
         detachClient()
         val newSession = ClientSession(acceptedSocket)
         session = newSession
-        setSessionUiState(true)
-        val remoteAddress = acceptedSocket.inetAddress?.hostAddress ?: "unknown"
-        binding.statusTextView.text = "状态: 已连接 $remoteAddress"
-        appendLog("客户端已连接: $remoteAddress")
+        setSessionUiState(connected = true)
+
+        val remoteIp = acceptedSocket.inetAddress?.hostAddress ?: "unknown"
+        binding.statusTextView.text = "状态: 已连接 $remoteIp"
+        appendLog("客户端已连接: $remoteIp")
 
         activityScope.launch(Dispatchers.IO) {
             newSession.sendJson(
@@ -171,7 +174,7 @@ class MainActivity : AppCompatActivity() {
         incomingFileState = null
         session?.close()
         session = null
-        setSessionUiState(false)
+        setSessionUiState(connected = false)
     }
 
     private suspend fun readIncomingFrames(activeSession: ClientSession) {
@@ -201,20 +204,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private suspend fun handleJsonFrame(payload: ByteArray) {
-        val text = payload.toString(Charsets.UTF_8)
         val message = try {
-            JSONObject(text)
-        } catch (parseError: Exception) {
+            JSONObject(payload.toString(Charsets.UTF_8))
+        } catch (_: Exception) {
             withContext(Dispatchers.Main) {
                 appendLog("JSON 解析失败")
             }
             return
         }
 
-        val type = message.optString("type")
-        when (type) {
+        when (message.optString("type")) {
             "hello" -> withContext(Dispatchers.Main) {
-                appendLog("收到握手: $text")
+                appendLog("收到握手: ${message.toString()}")
             }
 
             "text" -> withContext(Dispatchers.Main) {
@@ -222,9 +223,9 @@ class MainActivity : AppCompatActivity() {
             }
 
             "clipboard" -> {
-                val clipboardText = message.optString("text")
+                val text = message.optString("text")
                 val clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboardManager.setPrimaryClip(ClipData.newPlainText("remote", clipboardText))
+                clipboardManager.setPrimaryClip(ClipData.newPlainText("remote", text))
                 withContext(Dispatchers.Main) {
                     appendLog("收到并写入剪贴板")
                 }
@@ -235,12 +236,12 @@ class MainActivity : AppCompatActivity() {
                 val transferId = message.optString("transferId")
                 val fileName = message.optString("name", "incoming.bin")
                 val fileSize = message.optLong("size", 0L)
-                val targetFile = resolveIncomingFile(fileName)
+                val outputFile = resolveIncomingFile(fileName)
                 incomingFileState = IncomingFileState(
                     transferId = transferId,
                     fileName = fileName,
                     expectedSize = fileSize,
-                    outputFile = targetFile,
+                    outputFile = outputFile,
                 )
                 withContext(Dispatchers.Main) {
                     appendLog("开始接收文件: $fileName ($fileSize bytes)")
@@ -277,16 +278,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun sendTextMessage() {
-        val messageText = binding.messageEditText.text?.toString()?.trim().orEmpty()
-        if (messageText.isEmpty()) {
-            return
-        }
         val activeSession = session
         if (activeSession == null) {
             appendLog("未连接客户端")
             return
         }
+
+        val messageText = binding.messageEditText.text?.toString()?.trim().orEmpty()
+        if (messageText.isEmpty()) {
+            return
+        }
         binding.messageEditText.setText("")
+
         activityScope.launch(Dispatchers.IO) {
             activeSession.sendJson(
                 JSONObject()
@@ -302,22 +305,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun sendClipboard() {
-        val clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clipItemText = clipboardManager.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-        if (clipItemText.isBlank()) {
-            appendLog("剪贴板为空")
-            return
-        }
         val activeSession = session
         if (activeSession == null) {
             appendLog("未连接客户端")
             return
         }
+
+        val clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val text = clipboardManager.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        if (text.isBlank()) {
+            appendLog("剪贴板为空")
+            return
+        }
+
         activityScope.launch(Dispatchers.IO) {
             activeSession.sendJson(
                 JSONObject()
                     .put("type", "clipboard")
-                    .put("text", clipItemText)
+                    .put("text", text)
                     .put("from", "android")
                     .toString()
             )
@@ -355,7 +360,7 @@ class MainActivity : AppCompatActivity() {
 
                 contentResolver.openInputStream(uri).use { inputStream ->
                     if (inputStream == null) {
-                        throw IOException("无法打开输入流")
+                        throw IOException("无法打开文件")
                     }
                     val buffer = ByteArray(64 * 1024)
                     while (true) {
@@ -363,8 +368,7 @@ class MainActivity : AppCompatActivity() {
                         if (readSize <= 0) {
                             break
                         }
-                        val chunk = buffer.copyOf(readSize)
-                        activeSession.sendFrame(FRAME_FILE_BYTES, chunk)
+                        activeSession.sendFrame(FRAME_FILE_BYTES, buffer.copyOf(readSize))
                     }
                 }
 
@@ -405,14 +409,23 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (sizeBytes <= 0L) {
-            contentResolver.openInputStream(uri).use { stream ->
-                if (stream != null) {
-                    sizeBytes = stream.available().toLong()
-                }
+            sizeBytes = try {
+                contentResolver.openInputStream(uri)?.use { stream ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = stream.read(buffer)
+                        if (read <= 0) break
+                        total += read
+                    }
+                    total
+                } ?: 0L
+            } catch (_: Exception) {
+                0L
             }
         }
 
-        if (sizeBytes < 0L) {
+        if (sizeBytes < 0) {
             return null
         }
 
@@ -420,17 +433,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun resolveIncomingFile(fileName: String): File {
-        val rootDirectory = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
-        val originalFile = File(rootDirectory, fileName)
-        if (!originalFile.exists()) {
-            return originalFile
+        val rootDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
+        val original = File(rootDir, fileName)
+        if (!original.exists()) {
+            return original
         }
+
         val dotIndex = fileName.lastIndexOf('.')
         val baseName = if (dotIndex > 0) fileName.substring(0, dotIndex) else fileName
         val extension = if (dotIndex > 0) fileName.substring(dotIndex) else ""
+
         var index = 1
         while (true) {
-            val candidate = File(rootDirectory, "${baseName}_${index}${extension}")
+            val candidate = File(rootDir, "${baseName}_${index}${extension}")
             if (!candidate.exists()) {
                 return candidate
             }
@@ -438,37 +453,145 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun appendLog(message: String) {
-        val timestamp = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-        binding.logTextView.append("[$timestamp] $message\n")
+    private fun updateNetworkInfo() {
+        val candidates = findDeviceIpv4Candidates()
+        val primary = candidates.firstOrNull()
+        if (primary == null) {
+            binding.ipTextView.text = "IP: 未获取到 IPv4"
+            return
+        }
+
+        val candidateText = candidates.joinToString(" | ") { "${it.address}(${it.interfaceName})" }
+        binding.ipTextView.text = "IP: ${primary.address}\n候选: $candidateText"
     }
 
-    private fun findDeviceIpv4Address(): String? {
-        return try {
+    private fun findDeviceIpv4Candidates(): List<Ipv4Candidate> {
+        val candidates = mutableListOf<Ipv4Candidate>()
+        try {
             val interfaces = NetworkInterface.getNetworkInterfaces()
             while (interfaces.hasMoreElements()) {
                 val networkInterface = interfaces.nextElement()
                 if (!networkInterface.isUp || networkInterface.isLoopback) {
                     continue
                 }
+                val interfaceName = networkInterface.name.orEmpty()
                 val addresses = networkInterface.inetAddresses
                 while (addresses.hasMoreElements()) {
                     val inetAddress = addresses.nextElement()
-                    if (inetAddress.isLoopbackAddress) {
+                    if (inetAddress.isLoopbackAddress || inetAddress !is Inet4Address) {
                         continue
                     }
-                    val hostAddress = inetAddress.hostAddress
-                    if (hostAddress != null && hostAddress.contains('.') && !hostAddress.contains(':')) {
-                        return hostAddress
-                    }
+                    val hostAddress = inetAddress.hostAddress ?: continue
+                    candidates += Ipv4Candidate(
+                        interfaceName = interfaceName,
+                        address = hostAddress,
+                        score = calculateAddressScore(interfaceName, hostAddress),
+                    )
                 }
             }
-            null
-        } catch (exception: Exception) {
-            null
+        } catch (_: Exception) {
+        }
+        return candidates.sortedByDescending { it.score }
+    }
+
+    private fun calculateAddressScore(interfaceName: String, ipAddress: String): Int {
+        val name = interfaceName.lowercase(Locale.getDefault())
+        var score = 0
+
+        val preferredInterfaces = listOf("ap", "wlan", "swlan", "rndis", "eth", "wifi")
+        val cellularInterfaces = listOf("rmnet", "ccmni", "pdp", "cell", "radio")
+
+        if (preferredInterfaces.any { name.contains(it) }) {
+            score += 100
+        }
+        if (cellularInterfaces.any { name.contains(it) }) {
+            score -= 100
+        }
+
+        if (ipAddress.startsWith("192.168.")) {
+            score += 30
+        } else if (ipAddress.startsWith("10.")) {
+            score += 20
+        } else if (isPrivate172(ipAddress)) {
+            score += 25
+        }
+
+        if (ipAddress.startsWith("169.254.")) {
+            score -= 80
+        }
+
+        return score
+    }
+
+    private fun isPrivate172(ipAddress: String): Boolean {
+        val parts = ipAddress.split('.')
+        if (parts.size != 4 || parts[0] != "172") {
+            return false
+        }
+        val second = parts[1].toIntOrNull() ?: return false
+        return second in 16..31
+    }
+
+    private fun hasUsableLanCandidate(candidates: List<Ipv4Candidate>): Boolean {
+        return candidates.any { candidate ->
+            val isCellular = isLikelyCellularInterface(candidate.interfaceName)
+            val isPrivate = candidate.address.startsWith("192.168.") ||
+                candidate.address.startsWith("10.") ||
+                isPrivate172(candidate.address)
+            !isCellular && isPrivate
         }
     }
+
+    private fun isLikelyCellularInterface(interfaceName: String): Boolean {
+        val lower = interfaceName.lowercase(Locale.getDefault())
+        val cellularInterfaces = listOf("rmnet", "ccmni", "pdp", "cell", "radio")
+        return cellularInterfaces.any { lower.contains(it) }
+    }
+
+    private fun showNetworkSetupDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("未检测到局域网")
+            .setMessage("请先开启手机热点或连接到同一 Wi-Fi，然后再启动服务。")
+            .setPositiveButton("去设置") { _, _ ->
+                openNetworkSettings()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun openNetworkSettings() {
+        val candidates = listOf(
+            Intent(Settings.ACTION_TETHER_SETTINGS),
+            Intent(Settings.ACTION_WIFI_SETTINGS),
+            Intent(Settings.ACTION_WIRELESS_SETTINGS),
+        )
+        for (intent in candidates) {
+            if (intent.resolveActivity(packageManager) != null) {
+                startActivity(intent)
+                return
+            }
+        }
+        appendLog("无法打开网络设置，请手动开启热点")
+    }
+
+    private fun setRunningUiState(running: Boolean) {
+        binding.startButton.isEnabled = !running
+        binding.stopButton.isEnabled = running
+    }
+
+    private fun setSessionUiState(connected: Boolean) {
+        binding.pickFileButton.isEnabled = connected
+        binding.sendMessageButton.isEnabled = connected
+        binding.sendClipboardButton.isEnabled = connected
+    }
+
+    private fun appendLog(message: String) {
+        val timestamp = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        binding.logTextView.append("[$timestamp] $message\n")
+    }
 }
+
+data class Ipv4Candidate(val interfaceName: String, val address: String, val score: Int)
 
 data class FrameData(val frameType: Int, val payload: ByteArray)
 
@@ -509,16 +632,16 @@ class ClientSession(private val socket: Socket) {
     }
 
     private fun readExact(length: Int): ByteArray {
-        val byteArray = ByteArray(length)
+        val buffer = ByteArray(length)
         var offset = 0
         while (offset < length) {
-            val read = input.read(byteArray, offset, length - offset)
-            if (read < 0) {
+            val readSize = input.read(buffer, offset, length - offset)
+            if (readSize < 0) {
                 throw IOException("连接关闭")
             }
-            offset += read
+            offset += readSize
         }
-        return byteArray
+        return buffer
     }
 
     fun close() {
@@ -535,12 +658,13 @@ class IncomingFileState(
     val outputFile: File,
 ) {
     private val outputStream = FileOutputStream(outputFile)
+
     var receivedSize: Long = 0L
         private set
 
     fun append(payload: ByteArray) {
         outputStream.write(payload)
-        receivedSize += payload.size.toLong()
+        receivedSize += payload.size
     }
 
     fun close() {
