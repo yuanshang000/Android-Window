@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.pyc
+
+# Android/Gradle
+.gradle/
+**/build/
+local.properties
+
+# IDE
+.idea/
+*.iml
+
+# Runtime output
+windows-client/received_files/
+
+# PyInstaller
+windows-client/build/
+windows-client/dist/
+windows-client/*.spec
