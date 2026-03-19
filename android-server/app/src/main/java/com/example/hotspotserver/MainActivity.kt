@@ -7,11 +7,12 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
-import android.provider.Settings
 import android.provider.OpenableColumns
+import android.provider.Settings
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.documentfile.provider.DocumentFile
 import com.example.hotspotserver.databinding.ActivityMainBinding
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +39,8 @@ import java.util.Locale
 
 private const val FRAME_JSON = 1
 private const val FRAME_FILE_BYTES = 2
+private const val PREFS_NAME = "hotspot_transfer"
+private const val PREF_RECEIVE_TREE_URI = "receive_tree_uri"
 
 class MainActivity : AppCompatActivity() {
 
@@ -48,6 +51,11 @@ class MainActivity : AppCompatActivity() {
     private var acceptJob: Job? = null
     private var session: ClientSession? = null
     private var incomingFileState: IncomingFileState? = null
+    private var receiveTreeUri: Uri? = null
+
+    private val sharedPrefs by lazy {
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     private val pickFileLauncher =
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -56,19 +64,46 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    private val pickReceiveFolderLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+            if (uri == null) {
+                return@registerForActivityResult
+            }
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+                receiveTreeUri = uri
+                sharedPrefs.edit().putString(PREF_RECEIVE_TREE_URI, uri.toString()).apply()
+                updateReceiveFolderInfo()
+                appendLog("已设置自定义接收目录")
+                appendLog("目录 URI: $uri")
+            } catch (permissionError: Exception) {
+                appendLog("设置接收目录失败: ${permissionError.message}")
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+
+        receiveTreeUri = sharedPrefs.getString(PREF_RECEIVE_TREE_URI, null)?.let { Uri.parse(it) }
 
         binding.startButton.setOnClickListener { startServer() }
         binding.stopButton.setOnClickListener { stopServer() }
         binding.pickFileButton.setOnClickListener { pickFileLauncher.launch("*/*") }
         binding.sendMessageButton.setOnClickListener { sendTextMessage() }
         binding.sendClipboardButton.setOnClickListener { sendClipboard() }
+        binding.chooseReceiveFolderButton.setOnClickListener {
+            pickReceiveFolderLauncher.launch(receiveTreeUri)
+        }
 
         updateNetworkInfo()
+        updateReceiveFolderInfo()
         appendLog("准备就绪")
+        appendLog("默认接收目录: ${defaultReceiveDir().absolutePath}")
     }
 
     override fun onDestroy() {
@@ -105,9 +140,9 @@ class MainActivity : AppCompatActivity() {
 
                 withContext(Dispatchers.Main) {
                     updateNetworkInfo()
-                    val candidates = findDeviceIpv4Candidates()
-                    if (candidates.isNotEmpty()) {
-                        appendLog("可用 IPv4: ${candidates.joinToString { "${it.address}(${it.interfaceName})" }}")
+                    val currentCandidates = findDeviceIpv4Candidates()
+                    if (currentCandidates.isNotEmpty()) {
+                        appendLog("可用 IPv4: ${currentCandidates.joinToString { "${it.address}(${it.interfaceName})" }}")
                     }
                     binding.statusTextView.text = "状态: 监听中 $port"
                     appendLog("服务端启动: 0.0.0.0:$port")
@@ -163,7 +198,7 @@ class MainActivity : AppCompatActivity() {
                 JSONObject()
                     .put("type", "hello")
                     .put("role", "android_server")
-                    .toString()
+                    .toString(),
             )
             readIncomingFrames(newSession)
         }
@@ -215,7 +250,7 @@ class MainActivity : AppCompatActivity() {
 
         when (message.optString("type")) {
             "hello" -> withContext(Dispatchers.Main) {
-                appendLog("收到握手: ${message.toString()}")
+                appendLog("收到握手: ${message}")
             }
 
             "text" -> withContext(Dispatchers.Main) {
@@ -233,18 +268,38 @@ class MainActivity : AppCompatActivity() {
 
             "file_meta" -> {
                 incomingFileState?.close()
+
                 val transferId = message.optString("transferId")
                 val fileName = message.optString("name", "incoming.bin")
                 val fileSize = message.optLong("size", 0L)
-                val outputFile = resolveIncomingFile(fileName)
+
+                val destination = try {
+                    createIncomingDestination(fileName)
+                } catch (createError: Exception) {
+                    withContext(Dispatchers.Main) {
+                        appendLog("创建接收文件失败: ${createError.message}")
+                    }
+                    session?.sendJson(
+                        JSONObject()
+                            .put("type", "error")
+                            .put("message", "无法创建接收文件")
+                            .toString(),
+                    )
+                    return
+                }
+
                 incomingFileState = IncomingFileState(
                     transferId = transferId,
                     fileName = fileName,
                     expectedSize = fileSize,
-                    outputFile = outputFile,
+                    outputDisplayName = destination.displayName,
+                    outputDisplayPath = destination.displayPath,
+                    outputStream = destination.outputStream,
                 )
+
                 withContext(Dispatchers.Main) {
                     appendLog("开始接收文件: $fileName ($fileSize bytes)")
+                    appendLog("保存到: ${destination.displayPath}")
                 }
             }
 
@@ -255,7 +310,8 @@ class MainActivity : AppCompatActivity() {
                     state.close()
                     incomingFileState = null
                     withContext(Dispatchers.Main) {
-                        appendLog("文件接收完成: ${state.outputFile.name} (${state.receivedSize} bytes)")
+                        appendLog("文件接收完成: ${state.outputDisplayName} (${state.receivedSize} bytes)")
+                        appendLog("接收文件路径: ${state.outputDisplayPath}")
                     }
                 }
             }
@@ -296,7 +352,7 @@ class MainActivity : AppCompatActivity() {
                     .put("type", "text")
                     .put("text", messageText)
                     .put("from", "android")
-                    .toString()
+                    .toString(),
             )
             withContext(Dispatchers.Main) {
                 appendLog("我: $messageText")
@@ -324,7 +380,7 @@ class MainActivity : AppCompatActivity() {
                     .put("type", "clipboard")
                     .put("text", text)
                     .put("from", "android")
-                    .toString()
+                    .toString(),
             )
             withContext(Dispatchers.Main) {
                 appendLog("已发送剪贴板")
@@ -355,7 +411,7 @@ class MainActivity : AppCompatActivity() {
                         .put("name", fileInfo.displayName)
                         .put("size", fileInfo.sizeBytes)
                         .put("from", "android")
-                        .toString()
+                        .toString(),
                 )
 
                 contentResolver.openInputStream(uri).use { inputStream ->
@@ -377,7 +433,7 @@ class MainActivity : AppCompatActivity() {
                         .put("type", "file_done")
                         .put("transferId", transferId)
                         .put("from", "android")
-                        .toString()
+                        .toString(),
                 )
 
                 withContext(Dispatchers.Main) {
@@ -432,8 +488,41 @@ class MainActivity : AppCompatActivity() {
         return SelectedFileInfo(displayName = displayName, sizeBytes = sizeBytes)
     }
 
+    private fun createIncomingDestination(fileName: String): IncomingDestination {
+        val customTreeUri = receiveTreeUri
+        if (customTreeUri != null) {
+            val treeDoc = DocumentFile.fromTreeUri(this, customTreeUri)
+            if (treeDoc != null && treeDoc.canWrite()) {
+                val uniqueName = makeUniqueDocumentName(treeDoc, fileName)
+                val fileDoc = treeDoc.createFile("application/octet-stream", uniqueName)
+                if (fileDoc != null) {
+                    val outputStream = contentResolver.openOutputStream(fileDoc.uri, "w")
+                        ?: throw IOException("无法打开自定义目录输出流")
+                    return IncomingDestination(
+                        displayName = uniqueName,
+                        displayPath = fileDoc.uri.toString(),
+                        outputStream = outputStream,
+                    )
+                }
+            }
+            appendLog("自定义目录不可用，自动回退到默认目录")
+        }
+
+        val outputFile = resolveIncomingFile(fileName)
+        val outputStream = FileOutputStream(outputFile)
+        return IncomingDestination(
+            displayName = outputFile.name,
+            displayPath = outputFile.absolutePath,
+            outputStream = outputStream,
+        )
+    }
+
+    private fun defaultReceiveDir(): File {
+        return getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
+    }
+
     private fun resolveIncomingFile(fileName: String): File {
-        val rootDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
+        val rootDir = defaultReceiveDir()
         val original = File(rootDir, fileName)
         if (!original.exists()) {
             return original
@@ -450,6 +539,34 @@ class MainActivity : AppCompatActivity() {
                 return candidate
             }
             index += 1
+        }
+    }
+
+    private fun makeUniqueDocumentName(parentDoc: DocumentFile, fileName: String): String {
+        if (parentDoc.findFile(fileName) == null) {
+            return fileName
+        }
+
+        val dotIndex = fileName.lastIndexOf('.')
+        val baseName = if (dotIndex > 0) fileName.substring(0, dotIndex) else fileName
+        val extension = if (dotIndex > 0) fileName.substring(dotIndex) else ""
+
+        var index = 1
+        while (true) {
+            val candidateName = "${baseName}_${index}${extension}"
+            if (parentDoc.findFile(candidateName) == null) {
+                return candidateName
+            }
+            index += 1
+        }
+    }
+
+    private fun updateReceiveFolderInfo() {
+        val customUri = receiveTreeUri
+        binding.receiveFolderTextView.text = if (customUri != null) {
+            "接收目录: 自定义目录\n$customUri"
+        } else {
+            "接收目录: 默认目录\n${defaultReceiveDir().absolutePath}"
         }
     }
 
@@ -591,6 +708,12 @@ class MainActivity : AppCompatActivity() {
     }
 }
 
+private data class IncomingDestination(
+    val displayName: String,
+    val displayPath: String,
+    val outputStream: OutputStream,
+)
+
 data class Ipv4Candidate(val interfaceName: String, val address: String, val score: Int)
 
 data class FrameData(val frameType: Int, val payload: ByteArray)
@@ -655,16 +778,16 @@ class IncomingFileState(
     val transferId: String,
     val fileName: String,
     val expectedSize: Long,
-    val outputFile: File,
+    val outputDisplayName: String,
+    val outputDisplayPath: String,
+    private val outputStream: OutputStream,
 ) {
-    private val outputStream = FileOutputStream(outputFile)
-
     var receivedSize: Long = 0L
         private set
 
     fun append(payload: ByteArray) {
         outputStream.write(payload)
-        receivedSize += payload.size
+        receivedSize += payload.size.toLong()
     }
 
     fun close() {

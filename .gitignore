@@ -13,6 +13,7 @@ local.properties
 
 # Runtime output
 windows-client/received_files/
+windows-client/client_config.json
 
 # PyInstaller
 windows-client/build/

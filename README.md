@@ -64,26 +64,37 @@ python client.py
 
 输入手机 `IP:端口` 即可连接。
 
-## 连接不上时的排查（重点）
+## 接收文件目录（新增）
 
-如果提示 `timed out`，优先检查以下 4 点：
+### Windows
 
-1. Windows 必须连接到手机热点，不是其他 Wi-Fi。
-2. 手机端状态必须是 `监听中`。
-3. 端口一致（如 `5050`）。
-4. **IP 必须是热点局域网 IP**（通常 `192.168.x.x`），不要用蜂窝网 IP。
+- 客户端界面支持“接收目录”输入、`选择目录` 和 `打开目录`
+- 默认目录：`windows-client/received_files/`
+- 你改过的目录会保存到 `windows-client/client_config.json`
+- 接收文件时日志会打印完整保存路径
 
-### 关于“自动开热点 / 自动连热点”
+### Android
 
-- Android 普通应用不能稳定地无感自动开启系统热点（受系统权限和厂商限制）。
-- 当前实现：点击 `Start Server` 时，若未检测到可用局域网，会提示你去系统网络设置开启热点。
-- Windows 端仅凭 `IP:端口` 无法自动加入热点，必须先在系统网络里连上该热点。
+- App 会显示当前“接收目录”
+- 默认目录：应用私有目录
+  - `${App私有目录}/Android/data/com.example.hotspotserver/files/Download`
+- 可点击 `选择接收目录（可选）` 选择自定义目录（系统文件选择器）
+- 接收文件时日志会打印保存路径（默认为绝对路径，自定义目录会打印 `content://...` URI）
 
-新版安卓端会在日志打印：
+## 连接不上时排查
 
-- `可用 IPv4: xxx(interface)`
+如果提示 `timed out`，优先检查：
 
-优先使用网卡名包含 `ap/wlan/rndis` 且地址像 `192.168.x.x` 的 IP。
+1. Windows 已连接到手机热点（不是其他 Wi‑Fi）
+2. 手机端状态是 `监听中`
+3. 端口一致（例如 `5050`）
+4. 使用热点局域网 IP（通常 `192.168.x.x`），不要用蜂窝网 IP
+
+## 关于“自动开热点 / 自动连热点”
+
+- Android 普通应用不能稳定无感地强制开启系统热点（受系统权限和厂商限制）
+- 当前实现：点击 `Start Server` 时，如果未检测到可用局域网，会提示去系统网络设置
+- Windows 端仅输入 `IP:端口` 无法自动加入热点，需先在系统里手动连接热点
 
 ## GitHub Actions 打包
 
@@ -112,16 +123,3 @@ python client.py
 - 校验命令：`python -m py_compile client.py`
 - 构建命令：`pyinstaller --noconfirm --clean --onefile --windowed --name HotspotTransferClient client.py`
 - 产物：`windows-client-exe`（`HotspotTransferClient.exe`）
-
-## 产物下载
-
-1. 打开 GitHub 仓库 `Actions`
-2. 进入某次 workflow run
-3. 在 `Artifacts` 下载：
-   - `android-apk-debug`
-   - `windows-client-exe`
-
-## 接收文件保存位置
-
-- Android：应用专属外部目录 `Downloads`
-- Windows：`windows-client/received_files/`

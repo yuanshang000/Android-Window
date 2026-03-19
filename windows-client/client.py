@@ -1,4 +1,5 @@
 import json
+import os
 import queue
 import socket
 import struct
@@ -61,7 +62,7 @@ class ClientApp:
     def __init__(self, root_window: tk.Tk):
         self.root_window = root_window
         self.root_window.title("Hotspot Transfer Client")
-        self.root_window.geometry("860x640")
+        self.root_window.geometry("960x700")
 
         self.connected_socket: socket.socket | None = None
         self.frame_socket: FrameSocket | None = None
@@ -69,12 +70,38 @@ class ClientApp:
         self.incoming_file_state: IncomingFileState | None = None
         self.is_connected = False
 
+        self.app_dir = Path(__file__).resolve().parent
+        self.config_path = self.app_dir / "client_config.json"
         self.log_queue: queue.Queue[str] = queue.Queue()
-        self.received_folder = Path(__file__).resolve().parent / "received_files"
-        self.received_folder.mkdir(parents=True, exist_ok=True)
+
+        self.receive_folder_var = tk.StringVar()
+        self.received_folder = self.load_receive_folder()
+        self.receive_folder_var.set(str(self.received_folder))
 
         self.build_ui()
         self.root_window.after(120, self.flush_log_queue)
+        self.log(f"接收目录: {self.received_folder}")
+
+    def load_receive_folder(self) -> Path:
+        default_folder = self.app_dir / "received_files"
+        folder_from_config: Path | None = None
+
+        if self.config_path.exists():
+            try:
+                content = json.loads(self.config_path.read_text(encoding="utf-8"))
+                configured = content.get("receive_folder", "").strip()
+                if configured:
+                    folder_from_config = Path(configured)
+            except Exception:
+                folder_from_config = None
+
+        resolved = folder_from_config or default_folder
+        resolved.mkdir(parents=True, exist_ok=True)
+        return resolved
+
+    def save_receive_folder(self) -> None:
+        payload = {"receive_folder": str(self.received_folder)}
+        self.config_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def build_ui(self) -> None:
         connection_frame = tk.Frame(self.root_window)
@@ -110,6 +137,19 @@ class ClientApp:
         )
         self.send_clipboard_button.pack(side=tk.LEFT, padx=(8, 0))
 
+        folder_frame = tk.Frame(self.root_window)
+        folder_frame.pack(fill=tk.X, padx=12, pady=6)
+
+        tk.Label(folder_frame, text="接收目录").pack(side=tk.LEFT)
+        self.receive_folder_entry = tk.Entry(folder_frame, textvariable=self.receive_folder_var)
+        self.receive_folder_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 8))
+
+        self.choose_folder_button = tk.Button(folder_frame, text="选择目录", command=self.choose_receive_folder)
+        self.choose_folder_button.pack(side=tk.LEFT)
+
+        self.open_folder_button = tk.Button(folder_frame, text="打开目录", command=self.open_receive_folder)
+        self.open_folder_button.pack(side=tk.LEFT, padx=(8, 0))
+
         message_frame = tk.Frame(self.root_window)
         message_frame.pack(fill=tk.X, padx=12, pady=6)
 
@@ -124,6 +164,22 @@ class ClientApp:
 
         self.log_area = scrolledtext.ScrolledText(log_frame, wrap=tk.WORD)
         self.log_area.pack(fill=tk.BOTH, expand=True)
+
+    def choose_receive_folder(self) -> None:
+        selected_dir = filedialog.askdirectory(initialdir=str(self.received_folder), title="选择接收文件目录")
+        if not selected_dir:
+            return
+
+        path = Path(selected_dir)
+        path.mkdir(parents=True, exist_ok=True)
+        self.received_folder = path
+        self.receive_folder_var.set(str(path))
+        self.save_receive_folder()
+        self.log(f"已切换接收目录: {path}")
+
+    def open_receive_folder(self) -> None:
+        self.received_folder.mkdir(parents=True, exist_ok=True)
+        os.startfile(self.received_folder)
 
     def log(self, message: str) -> None:
         timestamp = time.strftime("%H:%M:%S")
@@ -301,6 +357,7 @@ class ClientApp:
             output_path = self.make_unique_path(self.received_folder / file_name)
             self.incoming_file_state = IncomingFileState(file_name, file_size, transfer_id, output_path)
             self.log(f"开始接收文件: {file_name} ({file_size} bytes)")
+            self.log(f"保存到: {output_path}")
             return
 
         if message_type == "file_done":
@@ -311,6 +368,7 @@ class ClientApp:
                     f"文件接收完成: {self.incoming_file_state.output_path.name} "
                     f"({self.incoming_file_state.received_size} bytes)"
                 )
+                self.log(f"接收文件路径: {self.incoming_file_state.output_path}")
                 self.incoming_file_state = None
             return
 

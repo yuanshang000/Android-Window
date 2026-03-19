@@ -66,11 +66,26 @@
         android:layout_marginTop="4dp"
         android:text="状态: 未启动" />
 
+    <TextView
+        android:id="@+id/receiveFolderTextView"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="接收目录: -"
+        android:textSize="12sp" />
+
+    <Button
+        android:id="@+id/chooseReceiveFolderButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:text="选择接收目录（可选）" />
+
     <Button
         android:id="@+id/pickFileButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
+        android:layout_marginTop="10dp"
         android:enabled="false"
         android:text="发送文件给 Windows" />
 
