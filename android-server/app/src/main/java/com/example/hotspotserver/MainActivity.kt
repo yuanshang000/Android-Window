@@ -561,7 +561,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun openNetworkSettings() {
         val candidates = listOf(
-            Intent(Settings.ACTION_TETHER_SETTINGS),
+            Intent("android.settings.TETHER_SETTINGS"),
             Intent(Settings.ACTION_WIFI_SETTINGS),
             Intent(Settings.ACTION_WIRELESS_SETTINGS),
         )
