@@ -329,7 +329,7 @@ class ClientApp:
 
         screen_probe = ImageGrab.grab()
         screen_width, screen_height = screen_probe.size
-        scan_box_size = max(150, min(260, int(min(screen_width, screen_height) * 0.18)))
+        scan_box_size = max(220, min(360, int(min(screen_width, screen_height) * 0.24)))
         center_x = screen_width // 2
         center_y = screen_height // 2
         left = max(0, center_x - scan_box_size // 2)
@@ -337,38 +337,38 @@ class ClientApp:
         right = min(screen_width, left + scan_box_size)
         bottom = min(screen_height, top + scan_box_size)
 
-        guide_width = 300
-        guide_height = 190
-        guide_frame = np.zeros((guide_height, guide_width, 3), dtype=np.uint8)
-        preview_box_size = 120
+        guide_width = 360
+        guide_height = 250
+        guide_frame_base = np.zeros((guide_height, guide_width, 3), dtype=np.uint8)
+        preview_box_size = 170
         box_left = (guide_width - preview_box_size) // 2
-        box_top = 38
+        box_top = 46
         box_right = box_left + preview_box_size
         box_bottom = box_top + preview_box_size
-        cv2.rectangle(guide_frame, (box_left, box_top), (box_right, box_bottom), (0, 255, 0), 2)
         cv2.putText(
-            guide_frame,
+            guide_frame_base,
             "Live screen scan",
-            (72, 22),
+            (96, 28),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.6,
+            0.7,
             (0, 255, 0),
             2,
             cv2.LINE_AA,
         )
         cv2.putText(
-            guide_frame,
-            "Put QR in screen center",
-            (44, 176),
+            guide_frame_base,
+            "Move QR to screen center",
+            (72, 236),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.5,
-            (180, 180, 180),
+            0.52,
+            (190, 190, 190),
             1,
             cv2.LINE_AA,
         )
 
         cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(window_name, guide_width, guide_height)
+        cv2.moveWindow(window_name, 40, 40)
         try:
             cv2.setWindowProperty(window_name, cv2.WND_PROP_TOPMOST, 1)
         except Exception:
@@ -382,6 +382,10 @@ class ClientApp:
                 qr_data = decoded
                 break
 
+            guide_frame = guide_frame_base.copy()
+            roi_preview = cv2.resize(roi, (preview_box_size, preview_box_size), interpolation=cv2.INTER_LINEAR)
+            guide_frame[box_top:box_bottom, box_left:box_right] = roi_preview
+            cv2.rectangle(guide_frame, (box_left, box_top), (box_right, box_bottom), (0, 255, 0), 2)
             cv2.imshow(window_name, guide_frame)
             if cv2.waitKey(30) & 0xFF in (ord("q"), ord("Q")):
                 break
