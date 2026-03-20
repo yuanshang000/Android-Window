@@ -22,6 +22,8 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.documentfile.provider.DocumentFile
 import com.example.hotspotserver.databinding.ActivityMainBinding
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.MultiFormatWriter
 import kotlinx.coroutines.CoroutineScope
@@ -64,6 +66,16 @@ private const val DISCOVERY_BROADCAST_INTERVAL_MS = 1000L
 private const val PREFS_NAME = "hotspot_transfer"
 private const val PREF_RECEIVE_TREE_URI = "receive_tree_uri"
 
+private enum class TransferMode {
+    PC_PHONE,
+    PHONE_PHONE,
+}
+
+private enum class PhoneRole {
+    SERVER,
+    CLIENT,
+}
+
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
@@ -78,6 +90,12 @@ class MainActivity : AppCompatActivity() {
     private var incomingFileState: IncomingFileState? = null
     private var receiveTreeUri: Uri? = null
     private var isQrVisible: Boolean = false
+    private var transferMode: TransferMode = TransferMode.PC_PHONE
+    private var phoneRole: PhoneRole = PhoneRole.SERVER
+    private var clientAutoConnectEnabled: Boolean = true
+    private var clientAutoConnectJob: Job? = null
+    private var clientDiscoveryInProgress: Boolean = false
+    private var manualClientSearchUntilConnected: Boolean = false
 
     private val sharedPrefs by lazy {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -110,6 +128,26 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    private val scanQrLauncher =
+        registerForActivityResult(ScanContract()) { result ->
+            val content = result.contents?.trim().orEmpty()
+            if (content.isEmpty()) {
+                appendLog("扫码已取消")
+                return@registerForActivityResult
+            }
+
+            val endpoint = parseQrPayload(content)
+            if (endpoint == null) {
+                appendLog("二维码内容无法解析")
+                return@registerForActivityResult
+            }
+
+            binding.serverIpEditText.setText(endpoint.first)
+            binding.serverPortEditText.setText(endpoint.second.toString())
+            appendLog("扫码识别成功: ${endpoint.first}:${endpoint.second}")
+            connectToRemoteServer(endpoint.first, endpoint.second, showError = true)
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
@@ -122,6 +160,17 @@ class MainActivity : AppCompatActivity() {
         binding.pickFileButton.setOnClickListener { pickFileLauncher.launch("*/*") }
         binding.sendMessageButton.setOnClickListener { sendTextMessage() }
         binding.sendClipboardButton.setOnClickListener { sendClipboard() }
+        binding.clientConnectButton.setOnClickListener { connectFromInput(showError = true) }
+        binding.clientDisconnectButton.setOnClickListener { disconnectClientModeConnection(force = true) }
+        binding.clientOneClickButton.setOnClickListener { oneClickConnectClientMode() }
+        binding.clientScanQrButton.setOnClickListener { startQrScan() }
+        binding.clientAutoConnectSwitch.setOnCheckedChangeListener { _, checked ->
+            clientAutoConnectEnabled = checked
+            if (!checked) {
+                manualClientSearchUntilConnected = false
+            }
+            appendLog(if (checked) "自动连接已开启" else "自动连接已关闭")
+        }
         binding.chooseReceiveFolderButton.setOnClickListener {
             pickReceiveFolderLauncher.launch(receiveTreeUri)
         }
@@ -134,7 +183,25 @@ class MainActivity : AppCompatActivity() {
         binding.clearLogButton.setOnClickListener {
             clearLog()
         }
+        binding.transferModeGroup.setOnCheckedChangeListener { _, _ ->
+            transferMode = if (binding.modePhonePhoneRadio.isChecked) {
+                TransferMode.PHONE_PHONE
+            } else {
+                TransferMode.PC_PHONE
+            }
+            applyModeUi()
+        }
+        binding.phoneRoleGroup.setOnCheckedChangeListener { _, _ ->
+            phoneRole = if (binding.roleClientRadio.isChecked) {
+                PhoneRole.CLIENT
+            } else {
+                PhoneRole.SERVER
+            }
+            applyModeUi()
+        }
         setupLogScrollPriority()
+        applyModeUi()
+        startClientAutoConnectTicker()
 
         updateNetworkInfo()
         updateReceiveFolderInfo()
@@ -145,11 +212,314 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         stopServer()
+        clientAutoConnectJob?.cancel()
+        clientAutoConnectJob = null
         activityScope.cancel()
         super.onDestroy()
     }
 
+    private fun isServerModeActive(): Boolean {
+        return transferMode == TransferMode.PC_PHONE || phoneRole == PhoneRole.SERVER
+    }
+
+    private fun isClientModeActive(): Boolean {
+        return transferMode == TransferMode.PHONE_PHONE && phoneRole == PhoneRole.CLIENT
+    }
+
+    private fun applyModeUi() {
+        val serverMode = isServerModeActive()
+
+        binding.phoneRoleContainer.visibility = if (transferMode == TransferMode.PHONE_PHONE) View.VISIBLE else View.GONE
+        binding.serverPanel.visibility = if (serverMode) View.VISIBLE else View.GONE
+        binding.clientPanel.visibility = if (serverMode) View.GONE else View.VISIBLE
+
+        if (serverMode) {
+            disconnectClientModeConnection(force = true)
+            manualClientSearchUntilConnected = false
+            binding.statusTextView.text = if (session != null) {
+                "状态: 已连接"
+            } else if (acceptJob != null) {
+                "状态: 监听中"
+            } else {
+                "状态: 未启动"
+            }
+        } else {
+            if (acceptJob != null) {
+                stopServer()
+            }
+            hideConnectionQr(logMessage = false)
+            binding.statusTextView.text = if (session != null) "状态: 客户端已连接" else "状态: 客户端未连接"
+        }
+
+        updateClientConnectionUi()
+    }
+
+    private fun updateClientConnectionUi() {
+        val connected = isClientModeActive() && session != null
+        binding.clientConnectButton.isEnabled = isClientModeActive() && !connected
+        binding.clientDisconnectButton.isEnabled = connected
+        binding.clientOneClickButton.isEnabled = isClientModeActive() && !connected
+        binding.clientScanQrButton.isEnabled = isClientModeActive() && !connected
+        binding.clientAutoConnectSwitch.isEnabled = isClientModeActive()
+    }
+
+    private fun startClientAutoConnectTicker() {
+        clientAutoConnectJob?.cancel()
+        clientAutoConnectJob = activityScope.launch(Dispatchers.IO) {
+            while (true) {
+                delay(2500)
+                val shouldSearch = (clientAutoConnectEnabled || manualClientSearchUntilConnected)
+                if (!shouldSearch || !isClientModeActive() || session != null || clientDiscoveryInProgress) {
+                    continue
+                }
+                discoverAndConnectClientMode(manualTrigger = false)
+            }
+        }
+    }
+
+    private fun oneClickConnectClientMode() {
+        if (!isClientModeActive()) {
+            appendLog("请先切换到 手机-手机 > 客户端")
+            return
+        }
+        if (session != null) {
+            appendLog("当前已连接")
+            return
+        }
+        manualClientSearchUntilConnected = true
+        appendLog("正在一键搜索手机服务…")
+        discoverAndConnectClientMode(manualTrigger = true)
+    }
+
+    private fun discoverAndConnectClientMode(manualTrigger: Boolean) {
+        if (clientDiscoveryInProgress || session != null || !isClientModeActive()) {
+            return
+        }
+
+        clientDiscoveryInProgress = true
+        activityScope.launch(Dispatchers.IO) {
+            try {
+                val endpoint = discoverServerEndpoint(timeoutMs = 2000)
+                if (endpoint != null) {
+                    withContext(Dispatchers.Main) {
+                        binding.serverIpEditText.setText(endpoint.first)
+                        binding.serverPortEditText.setText(endpoint.second.toString())
+                        appendLog("发现服务端: ${endpoint.first}:${endpoint.second}")
+                        connectToRemoteServer(endpoint.first, endpoint.second, showError = manualTrigger)
+                    }
+                } else if (manualTrigger) {
+                    withContext(Dispatchers.Main) {
+                        appendLog("未发现手机服务，继续自动搜索中")
+                    }
+                }
+            } finally {
+                clientDiscoveryInProgress = false
+            }
+        }
+    }
+
+    private fun discoverServerEndpoint(timeoutMs: Int): Pair<String, Int>? {
+        val requestBytes = JSONObject()
+            .put("type", DISCOVERY_REQUEST_TYPE)
+            .put("client", "android")
+            .put("ts", System.currentTimeMillis())
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+
+        val targets = getDiscoveryBroadcastTargets().ifEmpty { listOf(InetAddress.getByName("255.255.255.255")) }
+        val deadline = System.currentTimeMillis() + timeoutMs
+
+        DatagramSocket(null).use { socket ->
+            socket.reuseAddress = true
+            socket.broadcast = true
+            try {
+                socket.bind(InetSocketAddress(DISCOVERY_PORT))
+            } catch (_: Exception) {
+                socket.bind(InetSocketAddress(0))
+            }
+
+            while (System.currentTimeMillis() < deadline) {
+                for (target in targets) {
+                    try {
+                        val packet = DatagramPacket(requestBytes, requestBytes.size, target, DISCOVERY_PORT)
+                        socket.send(packet)
+                    } catch (_: Exception) {
+                    }
+                }
+
+                val waitUntil = minOf(deadline, System.currentTimeMillis() + 600)
+                while (System.currentTimeMillis() < waitUntil) {
+                    val timeout = (waitUntil - System.currentTimeMillis()).coerceAtLeast(50).toInt()
+                    socket.soTimeout = timeout
+                    val buffer = ByteArray(2048)
+                    val packet = DatagramPacket(buffer, buffer.size)
+                    try {
+                        socket.receive(packet)
+                    } catch (_: SocketTimeoutException) {
+                        break
+                    } catch (_: Exception) {
+                        return null
+                    }
+
+                    val payloadText = packet.data.copyOfRange(0, packet.length).toString(Charsets.UTF_8)
+                    val response = try {
+                        JSONObject(payloadText)
+                    } catch (_: Exception) {
+                        continue
+                    }
+
+                    if (response.optString("type") != DISCOVERY_RESPONSE_TYPE) {
+                        continue
+                    }
+
+                    val ip = response.optString("ip", packet.address?.hostAddress ?: "").trim()
+                    val port = response.optInt("port", 0)
+                    if (ip.isNotBlank() && port in 1..65535) {
+                        return Pair(ip, port)
+                    }
+                }
+            }
+        }
+
+        return null
+    }
+
+    private fun connectFromInput(showError: Boolean) {
+        if (!isClientModeActive()) {
+            appendLog("请先切换到 手机-手机 > 客户端")
+            return
+        }
+
+        val ip = binding.serverIpEditText.text?.toString()?.trim().orEmpty()
+        val port = binding.serverPortEditText.text?.toString()?.trim()?.toIntOrNull()
+        if (ip.isBlank() || port == null || port !in 1..65535) {
+            appendLog("客户端连接参数无效")
+            return
+        }
+
+        connectToRemoteServer(ip, port, showError)
+    }
+
+    private fun connectToRemoteServer(ip: String, port: Int, showError: Boolean) {
+        if (session != null) {
+            return
+        }
+
+        activityScope.launch(Dispatchers.IO) {
+            try {
+                val socket = Socket()
+                socket.connect(InetSocketAddress(ip, port), 8000)
+                withContext(Dispatchers.Main) {
+                    attachClientSocket(socket)
+                    appendLog("客户端已连接: $ip:$port")
+                }
+            } catch (error: Exception) {
+                if (showError) {
+                    withContext(Dispatchers.Main) {
+                        appendLog("客户端连接失败: ${error.message}")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun attachClientSocket(connectedSocket: Socket) {
+        detachClient()
+
+        val newSession = ClientSession(connectedSocket)
+        session = newSession
+        setSessionUiState(connected = true)
+        updateClientConnectionUi()
+        manualClientSearchUntilConnected = false
+        binding.statusTextView.text = "状态: 客户端已连接"
+
+        activityScope.launch(Dispatchers.IO) {
+            newSession.sendJson(
+                JSONObject()
+                    .put("type", "hello")
+                    .put("role", "android_client")
+                    .toString(),
+            )
+            readIncomingFrames(newSession)
+        }
+    }
+
+    private fun disconnectClientModeConnection(force: Boolean = false) {
+        if (!force && !isClientModeActive()) {
+            return
+        }
+
+        if (!force && acceptJob != null) {
+            return
+        }
+
+        if (acceptJob != null && force && !isClientModeActive()) {
+            return
+        }
+
+        detachClient()
+        if (isClientModeActive()) {
+            binding.statusTextView.text = "状态: 客户端未连接"
+        }
+        updateClientConnectionUi()
+    }
+
+    private fun startQrScan() {
+        if (!isClientModeActive()) {
+            appendLog("请先切换到 手机-手机 > 客户端")
+            return
+        }
+        val options = ScanOptions()
+            .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            .setPrompt("将二维码放入取景框")
+            .setOrientationLocked(false)
+            .setBeepEnabled(false)
+        scanQrLauncher.launch(options)
+    }
+
+    private fun parseQrPayload(rawText: String): Pair<String, Int>? {
+        val text = rawText.trim()
+
+        try {
+            val obj = JSONObject(text)
+            val ip = obj.optString("ip").trim()
+            val port = obj.optInt("port", 0)
+            if (ip.isNotBlank() && port in 1..65535) {
+                return Pair(ip, port)
+            }
+        } catch (_: Exception) {
+        }
+
+        try {
+            val parsed = Uri.parse(text)
+            val ip = parsed.getQueryParameter("ip")?.trim().orEmpty()
+            val port = parsed.getQueryParameter("port")?.trim()?.toIntOrNull() ?: 0
+            if (ip.isNotBlank() && port in 1..65535) {
+                return Pair(ip, port)
+            }
+        } catch (_: Exception) {
+        }
+
+        if (":" in text) {
+            try {
+                val split = text.split(":")
+                val ip = split.dropLast(1).joinToString(":").trim()
+                val port = split.last().trim().toInt()
+                if (ip.isNotBlank() && port in 1..65535) {
+                    return Pair(ip, port)
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        return null
+    }
+
     private fun startServer() {
+        if (!isServerModeActive()) {
+            appendLog("当前为客户端模式，无法启动服务端")
+            return
+        }
         if (acceptJob != null) {
             return
         }
@@ -284,7 +654,14 @@ class MainActivity : AppCompatActivity() {
             withContext(Dispatchers.Main) {
                 if (session === activeSession) {
                     detachClient()
-                    binding.statusTextView.text = "状态: 监听中"
+                    binding.statusTextView.text = if (isServerModeActive() && acceptJob != null) {
+                        "状态: 监听中"
+                    } else if (isClientModeActive()) {
+                        "状态: 客户端未连接"
+                    } else {
+                        "状态: 未启动"
+                    }
+                    updateClientConnectionUi()
                 }
             }
         }
@@ -739,6 +1116,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showConnectionQr() {
+        if (!isServerModeActive()) {
+            appendLog("客户端模式下不显示服务端二维码")
+            return
+        }
+
         if (isQrVisible) {
             hideConnectionQr(logMessage = true)
             return
@@ -1103,14 +1485,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setRunningUiState(running: Boolean) {
-        binding.startButton.isEnabled = !running
-        binding.stopButton.isEnabled = running
+        binding.startButton.isEnabled = !running && isServerModeActive()
+        binding.stopButton.isEnabled = running && isServerModeActive()
     }
 
     private fun setSessionUiState(connected: Boolean) {
         binding.pickFileButton.isEnabled = connected
         binding.sendMessageButton.isEnabled = connected
         binding.sendClipboardButton.isEnabled = connected
+        updateClientConnectionUi()
     }
 
     private fun appendLog(message: String) {
