@@ -2,11 +2,15 @@ package com.example.hotspotserver
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,8 +35,10 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URLDecoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -78,7 +84,7 @@ class MainActivity : AppCompatActivity() {
                 sharedPrefs.edit().putString(PREF_RECEIVE_TREE_URI, uri.toString()).apply()
                 updateReceiveFolderInfo()
                 appendLog("已设置自定义接收目录")
-                appendLog("目录 URI: $uri")
+                appendLog("目录路径: ${readablePathFromTreeUri(uri)}")
             } catch (permissionError: Exception) {
                 appendLog("设置接收目录失败: ${permissionError.message}")
             }
@@ -103,7 +109,7 @@ class MainActivity : AppCompatActivity() {
         updateNetworkInfo()
         updateReceiveFolderInfo()
         appendLog("准备就绪")
-        appendLog("默认接收目录: ${defaultReceiveDir().absolutePath}")
+        appendLog("默认接收目录: ${defaultReceiveDirPath()}")
     }
 
     override fun onDestroy() {
@@ -498,14 +504,19 @@ class MainActivity : AppCompatActivity() {
                 if (fileDoc != null) {
                     val outputStream = contentResolver.openOutputStream(fileDoc.uri, "w")
                         ?: throw IOException("无法打开自定义目录输出流")
+                    val basePath = readablePathFromTreeUri(customTreeUri)
                     return IncomingDestination(
                         displayName = uniqueName,
-                        displayPath = fileDoc.uri.toString(),
+                        displayPath = joinPath(basePath, uniqueName),
                         outputStream = outputStream,
                     )
                 }
             }
             appendLog("自定义目录不可用，自动回退到默认目录")
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return createMediaStoreIncomingDestination(fileName)
         }
 
         val outputFile = resolveIncomingFile(fileName)
@@ -517,8 +528,76 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun defaultReceiveDirPath(): String {
+        return "/storage/emulated/0/Download"
+    }
+
     private fun defaultReceiveDir(): File {
-        return getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
+        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        return dir
+    }
+
+    private fun createMediaStoreIncomingDestination(fileName: String): IncomingDestination {
+        val uniqueName = makeUniqueMediaStoreName(fileName)
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, uniqueName)
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+        }
+
+        val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IOException("无法创建默认下载目录文件")
+        val outputStream = contentResolver.openOutputStream(uri, "w")
+            ?: throw IOException("无法打开默认下载目录输出流")
+
+        return IncomingDestination(
+            displayName = uniqueName,
+            displayPath = joinPath(defaultReceiveDirPath(), uniqueName),
+            outputStream = outputStream,
+        )
+    }
+
+    private fun makeUniqueMediaStoreName(fileName: String): String {
+        if (!mediaStoreNameExists(fileName)) {
+            return fileName
+        }
+
+        val dotIndex = fileName.lastIndexOf('.')
+        val baseName = if (dotIndex > 0) fileName.substring(0, dotIndex) else fileName
+        val extension = if (dotIndex > 0) fileName.substring(dotIndex) else ""
+
+        var index = 1
+        while (true) {
+            val candidate = "${baseName}_${index}${extension}"
+            if (!mediaStoreNameExists(candidate)) {
+                return candidate
+            }
+            index += 1
+        }
+    }
+
+    private fun mediaStoreNameExists(fileName: String): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return false
+        }
+
+        val projection = arrayOf(MediaStore.MediaColumns._ID)
+        val selection = "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${MediaStore.MediaColumns.RELATIVE_PATH}=?"
+        val args = arrayOf(fileName, "${Environment.DIRECTORY_DOWNLOADS}/")
+
+        contentResolver.query(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            projection,
+            selection,
+            args,
+            null,
+        )?.use { cursor ->
+            return cursor.moveToFirst()
+        }
+        return false
     }
 
     private fun resolveIncomingFile(fileName: String): File {
@@ -561,12 +640,42 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun readablePathFromTreeUri(uri: Uri): String {
+        return try {
+            val treeId = DocumentsContract.getTreeDocumentId(uri)
+            val decoded = URLDecoder.decode(treeId, StandardCharsets.UTF_8.name())
+            val parts = decoded.split(':', limit = 2)
+            if (parts.isEmpty()) {
+                return uri.toString()
+            }
+
+            val volume = parts[0]
+            val relativePath = if (parts.size > 1) parts[1].trim('/') else ""
+            val basePath = if (volume.equals("primary", ignoreCase = true)) {
+                "/storage/emulated/0"
+            } else {
+                "/storage/$volume"
+            }
+            if (relativePath.isEmpty()) basePath else "$basePath/$relativePath"
+        } catch (_: Exception) {
+            uri.toString()
+        }
+    }
+
+    private fun joinPath(basePath: String, fileName: String): String {
+        return if (basePath.endsWith('/')) {
+            "$basePath$fileName"
+        } else {
+            "$basePath/$fileName"
+        }
+    }
+
     private fun updateReceiveFolderInfo() {
         val customUri = receiveTreeUri
         binding.receiveFolderTextView.text = if (customUri != null) {
-            "接收目录: 自定义目录\n$customUri"
+            "接收目录: 自定义目录\n${readablePathFromTreeUri(customUri)}"
         } else {
-            "接收目录: 默认目录\n${defaultReceiveDir().absolutePath}"
+            "接收目录: 默认目录\n${defaultReceiveDirPath()}"
         }
     }
 

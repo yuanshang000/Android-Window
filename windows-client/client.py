@@ -70,9 +70,11 @@ class ClientApp:
         self.incoming_file_state: IncomingFileState | None = None
         self.is_connected = False
 
-        self.app_dir = Path(__file__).resolve().parent
-        self.config_path = self.app_dir / "client_config.json"
         self.log_queue: queue.Queue[str] = queue.Queue()
+
+        self.config_dir = Path(os.getenv("APPDATA", str(Path.home()))) / "HotspotTransferClient"
+        self.config_dir.mkdir(parents=True, exist_ok=True)
+        self.config_path = self.config_dir / "client_config.json"
 
         self.receive_folder_var = tk.StringVar()
         self.received_folder = self.load_receive_folder()
@@ -82,14 +84,17 @@ class ClientApp:
         self.root_window.after(120, self.flush_log_queue)
         self.log(f"接收目录: {self.received_folder}")
 
+    def default_receive_folder(self) -> Path:
+        return Path.home() / "Downloads"
+
     def load_receive_folder(self) -> Path:
-        default_folder = self.app_dir / "received_files"
+        default_folder = self.default_receive_folder()
         folder_from_config: Path | None = None
 
         if self.config_path.exists():
             try:
                 content = json.loads(self.config_path.read_text(encoding="utf-8"))
-                configured = content.get("receive_folder", "").strip()
+                configured = str(content.get("receive_folder", "")).strip()
                 if configured:
                     folder_from_config = Path(configured)
             except Exception:
