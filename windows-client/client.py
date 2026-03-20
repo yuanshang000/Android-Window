@@ -101,6 +101,9 @@ class ClientApp:
         self.auto_connect_lock = threading.Lock()
         self.last_discovered_endpoint: tuple[str, int] | None = None
         self.manual_search_until_connected = False
+        self.discovery_targets_cache: list[str] = ["255.255.255.255"]
+        self.discovery_targets_cache_until = 0.0
+        self.discovery_targets_cache_ttl_seconds = 20.0
 
         self.log_queue: queue.Queue[str] = queue.Queue()
 
@@ -331,7 +334,7 @@ class ClientApp:
             {"type": DISCOVERY_REQUEST_TYPE, "client": "windows", "ts": int(time.time())},
             ensure_ascii=False,
         ).encode("utf-8")
-        discovery_targets = self.get_discovery_targets()
+        discovery_targets = self.get_discovery_targets_quiet()
 
         deadline = time.time() + timeout_seconds
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_socket:
@@ -420,6 +423,69 @@ class ClientApp:
             pass
 
         return list(targets)
+
+    def get_discovery_targets_quiet(self) -> list[str]:
+        now = time.time()
+        if now < self.discovery_targets_cache_until:
+            targets = set(self.discovery_targets_cache)
+        else:
+            targets = {"255.255.255.255"}
+
+        entry_ip = self.ip_entry.get().strip()
+        if self.is_ipv4_address(entry_ip):
+            ip_parts = entry_ip.split(".")
+            targets.add(f"{ip_parts[0]}.{ip_parts[1]}.{ip_parts[2]}.255")
+
+        if now < self.discovery_targets_cache_until:
+            return list(targets)
+
+        try:
+            creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            startup_info = None
+            if hasattr(subprocess, "STARTUPINFO") and hasattr(subprocess, "STARTF_USESHOWWINDOW"):
+                startup_info = subprocess.STARTUPINFO()
+                startup_info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+
+            result = subprocess.run(
+                ["ipconfig"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="ignore",
+                shell=False,
+                timeout=4,
+                creationflags=creation_flags,
+                startupinfo=startup_info,
+            )
+
+            current_ip = ""
+            for raw_line in result.stdout.splitlines():
+                line = raw_line.strip()
+                lower = line.lower()
+                found_ips = re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", line)
+
+                if ("ipv4" in lower or "ip address" in lower) and found_ips:
+                    for candidate_ip in found_ips:
+                        if self.is_ipv4_address(candidate_ip):
+                            current_ip = candidate_ip
+                            break
+                    continue
+
+                if current_ip and ("subnet mask" in lower or "mask" in lower) and found_ips:
+                    for candidate_mask in found_ips:
+                        if self.is_ipv4_address(candidate_mask):
+                            broadcast_ip = self.calculate_broadcast_address(current_ip, candidate_mask)
+                            if broadcast_ip:
+                                targets.add(broadcast_ip)
+                            break
+                    current_ip = ""
+        except Exception:
+            pass
+
+        final_targets = list(targets)
+        self.discovery_targets_cache = final_targets
+        self.discovery_targets_cache_until = time.time() + self.discovery_targets_cache_ttl_seconds
+        return final_targets
 
     @staticmethod
     def is_ipv4_address(value: str) -> bool:
