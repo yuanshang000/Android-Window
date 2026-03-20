@@ -63,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     private var session: ClientSession? = null
     private var incomingFileState: IncomingFileState? = null
     private var receiveTreeUri: Uri? = null
+    private var isQrVisible: Boolean = false
 
     private val sharedPrefs by lazy {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -119,6 +120,7 @@ class MainActivity : AppCompatActivity() {
 
         updateNetworkInfo()
         updateReceiveFolderInfo()
+        hideConnectionQr(logMessage = false)
         appendLog("准备就绪")
         appendLog("默认接收目录: ${defaultReceiveDirPath()}")
     }
@@ -209,6 +211,9 @@ class MainActivity : AppCompatActivity() {
         val remoteIp = acceptedSocket.inetAddress?.hostAddress ?: "unknown"
         binding.statusTextView.text = "状态: 已连接 $remoteIp"
         appendLog("客户端已连接: $remoteIp")
+        if (isQrVisible) {
+            hideConnectionQr(logMessage = true)
+        }
 
         activityScope.launch(Dispatchers.IO) {
             newSession.sendJson(
@@ -691,6 +696,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showConnectionQr() {
+        if (isQrVisible) {
+            hideConnectionQr(logMessage = true)
+            return
+        }
+
         val ipAddress = preferredConnectionIp()
         if (ipAddress.isNullOrBlank()) {
             appendLog("无法生成二维码：未找到可用 IP")
@@ -719,9 +729,21 @@ class MainActivity : AppCompatActivity() {
             }
             binding.connectionQrImageView.setImageBitmap(bitmap)
             binding.connectionQrImageView.visibility = View.VISIBLE
+            binding.showQrButton.text = "隐藏连接二维码"
+            isQrVisible = true
             appendLog("连接二维码已生成: $ipAddress:$port")
         } catch (error: Exception) {
             appendLog("二维码生成失败: ${error.message}")
+        }
+    }
+
+    private fun hideConnectionQr(logMessage: Boolean) {
+        binding.connectionQrImageView.setImageBitmap(null)
+        binding.connectionQrImageView.visibility = View.GONE
+        binding.showQrButton.text = "显示连接二维码"
+        isQrVisible = false
+        if (logMessage) {
+            appendLog("连接二维码已收起")
         }
     }
 

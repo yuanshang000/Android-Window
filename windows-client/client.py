@@ -20,6 +20,16 @@ try:
 except Exception:
     zxingcpp = None
 
+try:
+    import numpy as np
+except Exception:
+    np = None
+
+try:
+    from PIL import ImageGrab
+except Exception:
+    ImageGrab = None
+
 
 FRAME_JSON = 1
 FRAME_FILE_BYTES = 2
@@ -202,11 +212,23 @@ class ClientApp:
         os.startfile(self.received_folder)
 
     def scan_qr_connect(self) -> None:
-        qr_text = self.scan_qr_from_camera(timeout_seconds=20)
-        if not qr_text:
-            choose_image = messagebox.askyesno("未识别到二维码", "摄像头未识别到二维码，是否改为选择二维码图片？")
-            if choose_image:
-                qr_text = self.scan_qr_from_image()
+        scan_mode = messagebox.askyesnocancel(
+            "扫码方式",
+            "选择扫码方式：\n是 = 摄像头扫码\n否 = 屏幕框选扫码\n取消 = 退出",
+        )
+
+        if scan_mode is None:
+            self.log("已取消扫码连接")
+            return
+
+        qr_text = None
+        if scan_mode is True:
+            qr_text = self.scan_qr_from_camera(timeout_seconds=20)
+            if not qr_text:
+                self.log("摄像头扫码失败，自动切换屏幕框选扫码")
+                qr_text = self.scan_qr_from_screen_box(timeout_seconds=30)
+        else:
+            qr_text = self.scan_qr_from_screen_box(timeout_seconds=30)
 
         if not qr_text:
             self.log("扫码连接取消或识别失败")
@@ -287,27 +309,63 @@ class ClientApp:
 
         return qr_data
 
-    def scan_qr_from_image(self) -> str | None:
+    def scan_qr_from_screen_box(self, timeout_seconds: int) -> str | None:
         if cv2 is None:
-            messagebox.showerror("缺少依赖", "未安装 opencv-python，无法读取图片")
+            messagebox.showerror("缺少依赖", "未安装 opencv-python，无法显示框选窗口")
             return None
         if zxingcpp is None:
-            messagebox.showerror("缺少依赖", "未安装 zxing-cpp，无法解析二维码图片")
+            messagebox.showerror("缺少依赖", "未安装 zxing-cpp，无法识别二维码")
+            return None
+        if ImageGrab is None:
+            messagebox.showerror("缺少依赖", "未安装 Pillow，无法进行屏幕框选扫描")
+            return None
+        if np is None:
+            messagebox.showerror("缺少依赖", "未安装 numpy，无法处理屏幕画面")
             return None
 
-        image_path = filedialog.askopenfilename(
-            title="选择二维码图片",
-            filetypes=[("Image", "*.png;*.jpg;*.jpeg;*.bmp;*.webp")],
-        )
-        if not image_path:
-            return None
+        window_name = "屏幕框选扫码 - 将二维码放入框内，按 Q 取消"
+        start = time.time()
+        qr_data = None
 
-        image = cv2.imread(image_path)
-        if image is None:
-            messagebox.showerror("读取失败", "无法读取该图片")
-            return None
+        while time.time() - start < timeout_seconds:
+            screenshot = ImageGrab.grab(all_screens=True)
+            frame = cv2.cvtColor(np.array(screenshot), cv2.COLOR_RGB2BGR)
 
-        return self.decode_qr_text(image)
+            height, width = frame.shape[:2]
+            box_size = int(min(width, height) * 0.38)
+            center_x = width // 2
+            center_y = height // 2
+            left = max(0, center_x - box_size // 2)
+            top = max(0, center_y - box_size // 2)
+            right = min(width, left + box_size)
+            bottom = min(height, top + box_size)
+
+            roi = frame[top:bottom, left:right]
+            decoded = self.decode_qr_text(roi)
+            if decoded:
+                qr_data = decoded
+                break
+
+            cv2.rectangle(frame, (left, top), (right, bottom), (0, 255, 0), 3)
+            cv2.putText(
+                frame,
+                "Put QR in box",
+                (left, max(30, top - 10)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                1.0,
+                (0, 255, 0),
+                2,
+                cv2.LINE_AA,
+            )
+            cv2.imshow(window_name, frame)
+            if cv2.waitKey(50) & 0xFF in (ord("q"), ord("Q")):
+                break
+
+        try:
+            cv2.destroyWindow(window_name)
+        except Exception:
+            pass
+        return qr_data
 
     def parse_qr_payload(self, qr_text: str) -> tuple[str, int] | None:
         text = qr_text.strip()
