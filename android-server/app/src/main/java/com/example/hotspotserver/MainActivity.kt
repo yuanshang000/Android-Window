@@ -17,6 +17,7 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -56,6 +57,7 @@ import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 private const val FRAME_JSON = 1
 private const val FRAME_FILE_BYTES = 2
@@ -96,6 +98,7 @@ class MainActivity : AppCompatActivity() {
     private var clientAutoConnectJob: Job? = null
     private var clientDiscoveryInProgress: Boolean = false
     private var manualClientSearchUntilConnected: Boolean = false
+    private var logAutoScrollEnabled: Boolean = false
 
     private val sharedPrefs by lazy {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -208,6 +211,19 @@ class MainActivity : AppCompatActivity() {
         hideConnectionQr(logMessage = false)
         appendLog("准备就绪")
         appendLog("默认接收目录: ${defaultReceiveDirPath()}")
+        ensureStartAtTop()
+    }
+
+    private fun ensureStartAtTop() {
+        binding.mainScrollView.post {
+            binding.mainScrollView.fullScroll(View.FOCUS_UP)
+            binding.mainScrollView.scrollTo(0, 0)
+        }
+        binding.mainScrollView.postDelayed({
+            binding.mainScrollView.fullScroll(View.FOCUS_UP)
+            binding.mainScrollView.scrollTo(0, 0)
+            logAutoScrollEnabled = true
+        }, 120)
     }
 
     override fun onDestroy() {
@@ -1499,6 +1515,9 @@ class MainActivity : AppCompatActivity() {
     private fun appendLog(message: String) {
         val timestamp = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
         binding.logTextView.append("[$timestamp] $message\n")
+        if (!logAutoScrollEnabled) {
+            return
+        }
         binding.logScrollView.post {
             binding.logScrollView.fullScroll(View.FOCUS_DOWN)
         }
@@ -1509,11 +1528,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupLogScrollPriority() {
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        var lastRawY = 0f
+
         val onTouchHandler = View.OnTouchListener { view, event ->
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN,
-                MotionEvent.ACTION_MOVE,
-                -> view.parent?.requestDisallowInterceptTouchEvent(true)
+                MotionEvent.ACTION_DOWN -> {
+                    lastRawY = event.rawY
+                    view.parent?.requestDisallowInterceptTouchEvent(true)
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    val deltaY = event.rawY - lastRawY
+                    if (abs(deltaY) >= touchSlop) {
+                        val canInnerScroll = if (deltaY < 0) {
+                            binding.logScrollView.canScrollVertically(1)
+                        } else {
+                            binding.logScrollView.canScrollVertically(-1)
+                        }
+                        view.parent?.requestDisallowInterceptTouchEvent(canInnerScroll)
+                    }
+                }
 
                 MotionEvent.ACTION_UP,
                 MotionEvent.ACTION_CANCEL,
