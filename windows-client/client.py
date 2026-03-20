@@ -100,6 +100,7 @@ class ClientApp:
         self.auto_connect_in_progress = False
         self.auto_connect_lock = threading.Lock()
         self.last_discovered_endpoint: tuple[str, int] | None = None
+        self.manual_search_until_connected = False
 
         self.log_queue: queue.Queue[str] = queue.Queue()
 
@@ -262,18 +263,21 @@ class ClientApp:
         if self.is_connected:
             self.log("当前已连接")
             return
+        self.manual_search_until_connected = True
         self.log("正在一键搜索手机服务…")
         self.start_auto_connect_attempt(manual_trigger=True)
 
     def on_auto_connect_toggle(self) -> None:
         self.auto_connect_enabled = bool(self.auto_connect_var.get())
+        if not self.auto_connect_enabled:
+            self.manual_search_until_connected = False
         self.save_auto_connect_enabled()
         self.log("自动连接已开启" if self.auto_connect_enabled else "自动连接已关闭")
         if self.auto_connect_enabled and not self.is_connected:
             self.start_auto_connect_attempt(manual_trigger=False)
 
     def auto_connect_tick(self) -> None:
-        if self.auto_connect_enabled and not self.is_connected:
+        if (self.auto_connect_enabled or self.manual_search_until_connected) and not self.is_connected:
             self.start_auto_connect_attempt(manual_trigger=False)
         self.root_window.after(2500, self.auto_connect_tick)
 
@@ -308,7 +312,11 @@ class ClientApp:
         deadline = time.time() + timeout_seconds
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_socket:
             udp_socket.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-            udp_socket.bind(("", 0))
+            udp_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                udp_socket.bind(("", DISCOVERY_PORT))
+            except OSError:
+                udp_socket.bind(("", 0))
 
             while time.time() < deadline:
                 for target in discovery_targets:
@@ -726,6 +734,7 @@ class ClientApp:
             self.receive_thread = threading.Thread(target=self.receive_loop, daemon=True)
             self.receive_thread.start()
             self.update_ui_for_connection(True)
+            self.manual_search_until_connected = False
             self.log(f"已连接 {ip_address}:{port_number}")
             self.send_json({"type": "hello", "role": "windows_client"})
             return True

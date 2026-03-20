@@ -28,6 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -39,6 +40,7 @@ import java.io.OutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
@@ -57,6 +59,7 @@ private const val FRAME_FILE_BYTES = 2
 private const val DISCOVERY_PORT = 5051
 private const val DISCOVERY_REQUEST_TYPE = "discover_hotspot_transfer"
 private const val DISCOVERY_RESPONSE_TYPE = "discover_hotspot_transfer_response"
+private const val DISCOVERY_BROADCAST_INTERVAL_MS = 1000L
 private const val PREFS_NAME = "hotspot_transfer"
 private const val PREF_RECEIVE_TREE_URI = "receive_tree_uri"
 
@@ -68,6 +71,7 @@ class MainActivity : AppCompatActivity() {
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
     private var discoveryJob: Job? = null
+    private var discoveryBroadcastJob: Job? = null
     private var discoverySocket: DatagramSocket? = null
     private var session: ClientSession? = null
     private var incomingFileState: IncomingFileState? = null
@@ -177,6 +181,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 startDiscoveryResponder(port)
+                startDiscoveryBroadcaster(port)
 
                 while (true) {
                     val acceptedSocket = serverSocket?.accept() ?: break
@@ -191,6 +196,7 @@ class MainActivity : AppCompatActivity() {
                 }
             } finally {
                 withContext(Dispatchers.Main) {
+                    stopDiscoveryBroadcaster()
                     stopDiscoveryResponder()
                     serverSocket?.closeQuietly()
                     serverSocket = null
@@ -205,6 +211,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopServer() {
+        stopDiscoveryBroadcaster()
         stopDiscoveryResponder()
         acceptJob?.cancel()
         acceptJob = null
@@ -224,6 +231,7 @@ class MainActivity : AppCompatActivity() {
         val remoteIp = acceptedSocket.inetAddress?.hostAddress ?: "unknown"
         binding.statusTextView.text = "状态: 已连接 $remoteIp"
         appendLog("客户端已连接: $remoteIp")
+        stopDiscoveryBroadcaster()
         if (isQrVisible) {
             hideConnectionQr(logMessage = true)
         }
@@ -245,6 +253,10 @@ class MainActivity : AppCompatActivity() {
         session?.close()
         session = null
         setSessionUiState(connected = false)
+        val port = serverSocket?.localPort ?: 0
+        if (acceptJob != null && port in 1..65535) {
+            startDiscoveryBroadcaster(port)
+        }
     }
 
     private suspend fun readIncomingFrames(activeSession: ClientSession) {
@@ -829,6 +841,96 @@ class MainActivity : AppCompatActivity() {
         discoveryJob = null
         discoverySocket?.close()
         discoverySocket = null
+    }
+
+    private fun startDiscoveryBroadcaster(port: Int) {
+        if (discoveryBroadcastJob?.isActive == true) {
+            return
+        }
+        discoveryBroadcastJob?.cancel()
+
+        discoveryBroadcastJob = activityScope.launch(Dispatchers.IO) {
+            var broadcasterSocket: DatagramSocket? = null
+            try {
+                broadcasterSocket = DatagramSocket().apply {
+                    broadcast = true
+                    reuseAddress = true
+                }
+
+                while (true) {
+                    if (session != null) {
+                        break
+                    }
+
+                    val ipAddress = preferredConnectionIp()
+                    if (!ipAddress.isNullOrBlank()) {
+                        val responseText = JSONObject()
+                            .put("type", DISCOVERY_RESPONSE_TYPE)
+                            .put("ip", ipAddress)
+                            .put("port", port)
+                            .toString()
+                        val responseBytes = responseText.toByteArray(Charsets.UTF_8)
+
+                        val targets = getDiscoveryBroadcastTargets()
+                        for (target in targets) {
+                            try {
+                                val packet = DatagramPacket(
+                                    responseBytes,
+                                    responseBytes.size,
+                                    target,
+                                    DISCOVERY_PORT,
+                                )
+                                broadcasterSocket.send(packet)
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+
+                    delay(DISCOVERY_BROADCAST_INTERVAL_MS)
+                }
+            } catch (_: Exception) {
+            } finally {
+                broadcasterSocket?.close()
+                discoveryBroadcastJob = null
+            }
+        }
+    }
+
+    private fun stopDiscoveryBroadcaster() {
+        discoveryBroadcastJob?.cancel()
+        discoveryBroadcastJob = null
+    }
+
+    private fun getDiscoveryBroadcastTargets(): List<InetAddress> {
+        val hosts = linkedSetOf("255.255.255.255")
+        try {
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            while (interfaces.hasMoreElements()) {
+                val networkInterface = interfaces.nextElement()
+                if (!networkInterface.isUp || networkInterface.isLoopback) {
+                    continue
+                }
+
+                for (interfaceAddress in networkInterface.interfaceAddresses) {
+                    val broadcast = interfaceAddress.broadcast ?: continue
+                    if (broadcast is Inet4Address) {
+                        val host = broadcast.hostAddress
+                        if (!host.isNullOrBlank()) {
+                            hosts += host
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        return hosts.mapNotNull { host ->
+            try {
+                InetAddress.getByName(host)
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
 
     private fun preferredConnectionIp(): String? {
