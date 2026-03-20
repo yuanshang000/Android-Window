@@ -15,6 +15,7 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.view.MotionEvent
 import android.view.View
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -133,6 +134,7 @@ class MainActivity : AppCompatActivity() {
         binding.clearLogButton.setOnClickListener {
             clearLog()
         }
+        setupLogScrollPriority()
 
         updateNetworkInfo()
         updateReceiveFolderInfo()
@@ -1121,6 +1123,24 @@ class MainActivity : AppCompatActivity() {
 
     private fun clearLog() {
         binding.logTextView.text = ""
+    }
+
+    private fun setupLogScrollPriority() {
+        val onTouchHandler = View.OnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN,
+                MotionEvent.ACTION_MOVE,
+                -> view.parent?.requestDisallowInterceptTouchEvent(true)
+
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_CANCEL,
+                -> view.parent?.requestDisallowInterceptTouchEvent(false)
+            }
+            false
+        }
+
+        binding.logScrollView.setOnTouchListener(onTouchHandler)
+        binding.logTextView.setOnTouchListener(onTouchHandler)
     }
 
     private fun formatSize(sizeBytes: Long): String {
