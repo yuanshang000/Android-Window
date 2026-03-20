@@ -323,48 +323,70 @@ class ClientApp:
             messagebox.showerror("缺少依赖", "未安装 numpy，无法处理屏幕画面")
             return None
 
-        window_name = "屏幕框选扫码 - 将二维码放入框内，按 Q 取消"
         start = time.time()
         qr_data = None
+        window_name = "屏幕扫码（实时识别）- 将二维码放到屏幕中心，按 Q 取消"
+
+        screen_probe = ImageGrab.grab()
+        screen_width, screen_height = screen_probe.size
+        scan_box_size = max(150, min(260, int(min(screen_width, screen_height) * 0.18)))
+        center_x = screen_width // 2
+        center_y = screen_height // 2
+        left = max(0, center_x - scan_box_size // 2)
+        top = max(0, center_y - scan_box_size // 2)
+        right = min(screen_width, left + scan_box_size)
+        bottom = min(screen_height, top + scan_box_size)
+
+        guide_width = 300
+        guide_height = 190
+        guide_frame = np.zeros((guide_height, guide_width, 3), dtype=np.uint8)
+        preview_box_size = 120
+        box_left = (guide_width - preview_box_size) // 2
+        box_top = 38
+        box_right = box_left + preview_box_size
+        box_bottom = box_top + preview_box_size
+        cv2.rectangle(guide_frame, (box_left, box_top), (box_right, box_bottom), (0, 255, 0), 2)
+        cv2.putText(
+            guide_frame,
+            "Live screen scan",
+            (72, 22),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.6,
+            (0, 255, 0),
+            2,
+            cv2.LINE_AA,
+        )
+        cv2.putText(
+            guide_frame,
+            "Put QR in screen center",
+            (44, 176),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            (180, 180, 180),
+            1,
+            cv2.LINE_AA,
+        )
+
+        cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(window_name, guide_width, guide_height)
+        try:
+            cv2.setWindowProperty(window_name, cv2.WND_PROP_TOPMOST, 1)
+        except Exception:
+            pass
 
         while time.time() - start < timeout_seconds:
-            screenshot = ImageGrab.grab(all_screens=True)
-            frame = cv2.cvtColor(np.array(screenshot), cv2.COLOR_RGB2BGR)
-
-            height, width = frame.shape[:2]
-            box_size = int(min(width, height) * 0.38)
-            center_x = width // 2
-            center_y = height // 2
-            left = max(0, center_x - box_size // 2)
-            top = max(0, center_y - box_size // 2)
-            right = min(width, left + box_size)
-            bottom = min(height, top + box_size)
-
-            roi = frame[top:bottom, left:right]
+            roi_image = ImageGrab.grab(bbox=(left, top, right, bottom))
+            roi = cv2.cvtColor(np.array(roi_image), cv2.COLOR_RGB2BGR)
             decoded = self.decode_qr_text(roi)
             if decoded:
                 qr_data = decoded
                 break
 
-            cv2.rectangle(frame, (left, top), (right, bottom), (0, 255, 0), 3)
-            cv2.putText(
-                frame,
-                "Put QR in box",
-                (left, max(30, top - 10)),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                1.0,
-                (0, 255, 0),
-                2,
-                cv2.LINE_AA,
-            )
-            cv2.imshow(window_name, frame)
-            if cv2.waitKey(50) & 0xFF in (ord("q"), ord("Q")):
+            cv2.imshow(window_name, guide_frame)
+            if cv2.waitKey(30) & 0xFF in (ord("q"), ord("Q")):
                 break
 
-        try:
-            cv2.destroyWindow(window_name)
-        except Exception:
-            pass
+        cv2.destroyWindow(window_name)
         return qr_data
 
     def parse_qr_payload(self, qr_text: str) -> tuple[str, int] | None:
