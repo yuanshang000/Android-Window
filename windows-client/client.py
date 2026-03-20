@@ -1,8 +1,10 @@
 import json
 import os
 import queue
+import re
 import socket
 import struct
+import subprocess
 import threading
 import time
 import tkinter as tk
@@ -301,6 +303,7 @@ class ClientApp:
             {"type": DISCOVERY_REQUEST_TYPE, "client": "windows", "ts": int(time.time())},
             ensure_ascii=False,
         ).encode("utf-8")
+        discovery_targets = self.get_discovery_targets()
 
         deadline = time.time() + timeout_seconds
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_socket:
@@ -308,10 +311,11 @@ class ClientApp:
             udp_socket.bind(("", 0))
 
             while time.time() < deadline:
-                try:
-                    udp_socket.sendto(request_bytes, ("255.255.255.255", DISCOVERY_PORT))
-                except OSError:
-                    return None
+                for target in discovery_targets:
+                    try:
+                        udp_socket.sendto(request_bytes, (target, DISCOVERY_PORT))
+                    except OSError:
+                        continue
 
                 wait_until = min(deadline, time.time() + 0.6)
                 while time.time() < wait_until:
@@ -337,6 +341,74 @@ class ClientApp:
                         return ip_address, port_number
 
         return None
+
+    def get_discovery_targets(self) -> list[str]:
+        targets = {"255.255.255.255"}
+
+        entry_ip = self.ip_entry.get().strip()
+        if self.is_ipv4_address(entry_ip):
+            ip_parts = entry_ip.split(".")
+            targets.add(f"{ip_parts[0]}.{ip_parts[1]}.{ip_parts[2]}.255")
+
+        try:
+            result = subprocess.run(
+                ["ipconfig"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="ignore",
+                shell=False,
+                timeout=4,
+            )
+            current_ip = ""
+            for raw_line in result.stdout.splitlines():
+                line = raw_line.strip()
+                lower = line.lower()
+                found_ips = re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", line)
+
+                if ("ipv4" in lower or "ip address" in lower or "ipv4 地址" in line) and found_ips:
+                    for candidate_ip in found_ips:
+                        if self.is_ipv4_address(candidate_ip):
+                            current_ip = candidate_ip
+                            break
+                    continue
+
+                if current_ip and ("subnet mask" in lower or "子网掩码" in line) and found_ips:
+                    mask_ip = ""
+                    for candidate_mask in found_ips:
+                        if self.is_ipv4_address(candidate_mask):
+                            mask_ip = candidate_mask
+                            break
+                    if mask_ip:
+                        broadcast_ip = self.calculate_broadcast_address(current_ip, mask_ip)
+                        if broadcast_ip:
+                            targets.add(broadcast_ip)
+                    current_ip = ""
+        except Exception:
+            pass
+
+        return list(targets)
+
+    @staticmethod
+    def is_ipv4_address(value: str) -> bool:
+        parts = value.split(".")
+        if len(parts) != 4:
+            return False
+        try:
+            numbers = [int(part) for part in parts]
+        except ValueError:
+            return False
+        return all(0 <= number <= 255 for number in numbers)
+
+    @staticmethod
+    def calculate_broadcast_address(ip_address: str, subnet_mask: str) -> str | None:
+        try:
+            ip_number = struct.unpack("!I", socket.inet_aton(ip_address))[0]
+            mask_number = struct.unpack("!I", socket.inet_aton(subnet_mask))[0]
+            broadcast_number = ip_number | (~mask_number & 0xFFFFFFFF)
+            return socket.inet_ntoa(struct.pack("!I", broadcast_number))
+        except OSError:
+            return None
 
     def handle_discovered_endpoint(self, endpoint: tuple[str, int], manual_trigger: bool) -> None:
         if self.is_connected:
