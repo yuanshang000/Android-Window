@@ -288,7 +288,7 @@ class ClientApp:
             self.auto_connect_in_progress = True
         threading.Thread(target=self.auto_connect_worker, args=(manual_trigger,), daemon=True).start()
 
-    def auto_connect_worker(self, manual_trigger: bool) -> None:
+    def _legacy_auto_connect_worker(self, manual_trigger: bool) -> None:
         try:
             endpoint = self.discover_server(timeout_seconds=2.0)
             if endpoint:
@@ -301,6 +301,30 @@ class ClientApp:
         finally:
             with self.auto_connect_lock:
                 self.auto_connect_in_progress = False
+
+    def auto_connect_worker(self, manual_trigger: bool) -> None:
+        release_in_progress_in_finally = True
+        try:
+            endpoint = self.discover_server(timeout_seconds=2.0)
+            if endpoint:
+                release_in_progress_in_finally = False
+
+                def handle_and_release(ep=endpoint, manual=manual_trigger) -> None:
+                    try:
+                        self.handle_discovered_endpoint(ep, manual)
+                    finally:
+                        with self.auto_connect_lock:
+                            self.auto_connect_in_progress = False
+
+                self.root_window.after(0, handle_and_release)
+            elif manual_trigger:
+                self.root_window.after(0, lambda: self.log("未发现服务，继续自动搜索中（可改用扫码或IP:端口）"))
+        except Exception:
+            pass
+        finally:
+            if release_in_progress_in_finally:
+                with self.auto_connect_lock:
+                    self.auto_connect_in_progress = False
 
     def discover_server(self, timeout_seconds: float) -> tuple[str, int] | None:
         request_bytes = json.dumps(
@@ -418,7 +442,7 @@ class ClientApp:
         except OSError:
             return None
 
-    def handle_discovered_endpoint(self, endpoint: tuple[str, int], manual_trigger: bool) -> None:
+    def _legacy_handle_discovered_endpoint(self, endpoint: tuple[str, int], manual_trigger: bool) -> None:
         if self.is_connected:
             return
 
@@ -431,6 +455,23 @@ class ClientApp:
         self.ip_entry.insert(0, ip_address)
         self.port_entry.delete(0, tk.END)
         self.port_entry.insert(0, str(port_number))
+
+        self.connect_to_endpoint(ip_address, port_number, show_error=manual_trigger)
+
+    def handle_discovered_endpoint(self, endpoint: tuple[str, int], manual_trigger: bool) -> None:
+        if self.is_connected:
+            return
+
+        ip_address, port_number = endpoint
+        endpoint_changed = self.last_discovered_endpoint != endpoint
+
+        if endpoint_changed:
+            self.log(f"发现手机服务: {ip_address}:{port_number}")
+            self.last_discovered_endpoint = endpoint
+            self.ip_entry.delete(0, tk.END)
+            self.ip_entry.insert(0, ip_address)
+            self.port_entry.delete(0, tk.END)
+            self.port_entry.insert(0, str(port_number))
 
         self.connect_to_endpoint(ip_address, port_number, show_error=manual_trigger)
 
