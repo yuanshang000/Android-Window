@@ -3,8 +3,6 @@ import os
 import queue
 import socket
 import struct
-import subprocess
-import tempfile
 import threading
 import time
 import tkinter as tk
@@ -35,6 +33,9 @@ except Exception:
 
 FRAME_JSON = 1
 FRAME_FILE_BYTES = 2
+DISCOVERY_PORT = 5051
+DISCOVERY_REQUEST_TYPE = "discover_hotspot_transfer"
+DISCOVERY_RESPONSE_TYPE = "discover_hotspot_transfer_response"
 
 
 class FrameSocket:
@@ -93,6 +94,10 @@ class ClientApp:
         self.receive_thread: threading.Thread | None = None
         self.incoming_file_state: IncomingFileState | None = None
         self.is_connected = False
+        self.auto_connect_enabled = True
+        self.auto_connect_in_progress = False
+        self.auto_connect_lock = threading.Lock()
+        self.last_discovered_endpoint: tuple[str, int] | None = None
 
         self.log_queue: queue.Queue[str] = queue.Queue()
 
@@ -100,12 +105,16 @@ class ClientApp:
         self.config_dir.mkdir(parents=True, exist_ok=True)
         self.config_path = self.config_dir / "client_config.json"
 
+        self.auto_connect_enabled = self.load_auto_connect_enabled()
+        self.auto_connect_var = tk.BooleanVar(value=self.auto_connect_enabled)
+
         self.receive_folder_var = tk.StringVar()
         self.received_folder = self.load_receive_folder()
         self.receive_folder_var.set(str(self.received_folder))
 
         self.build_ui()
         self.root_window.after(120, self.flush_log_queue)
+        self.root_window.after(2200, self.auto_connect_tick)
         self.log(f"接收目录: {self.received_folder}")
 
     def default_receive_folder(self) -> Path:
@@ -115,21 +124,44 @@ class ClientApp:
         default_folder = self.default_receive_folder()
         folder_from_config: Path | None = None
 
-        if self.config_path.exists():
-            try:
-                content = json.loads(self.config_path.read_text(encoding="utf-8"))
-                configured = str(content.get("receive_folder", "")).strip()
-                if configured:
-                    folder_from_config = Path(configured)
-            except Exception:
-                folder_from_config = None
+        try:
+            content = self.read_config()
+            configured = str(content.get("receive_folder", "")).strip()
+            if configured:
+                folder_from_config = Path(configured)
+        except Exception:
+            folder_from_config = None
 
         resolved = folder_from_config or default_folder
         resolved.mkdir(parents=True, exist_ok=True)
         return resolved
 
     def save_receive_folder(self) -> None:
-        payload = {"receive_folder": str(self.received_folder)}
+        content = self.read_config()
+        content["receive_folder"] = str(self.received_folder)
+        self.write_config(content)
+
+    def load_auto_connect_enabled(self) -> bool:
+        content = self.read_config()
+        return bool(content.get("auto_connect_enabled", True))
+
+    def save_auto_connect_enabled(self) -> None:
+        content = self.read_config()
+        content["auto_connect_enabled"] = bool(self.auto_connect_enabled)
+        self.write_config(content)
+
+    def read_config(self) -> dict:
+        if not self.config_path.exists():
+            return {}
+        try:
+            content = json.loads(self.config_path.read_text(encoding="utf-8"))
+            if isinstance(content, dict):
+                return content
+        except Exception:
+            pass
+        return {}
+
+    def write_config(self, payload: dict) -> None:
         self.config_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def build_ui(self) -> None:
@@ -148,6 +180,17 @@ class ClientApp:
 
         self.connect_button = tk.Button(connection_frame, text="连接", command=self.connect_to_server)
         self.connect_button.pack(side=tk.LEFT, padx=(0, 8))
+
+        self.one_click_connect_button = tk.Button(connection_frame, text="一键连接", command=self.one_click_connect)
+        self.one_click_connect_button.pack(side=tk.LEFT, padx=(0, 8))
+
+        self.auto_connect_checkbutton = tk.Checkbutton(
+            connection_frame,
+            text="自动连接",
+            variable=self.auto_connect_var,
+            command=self.on_auto_connect_toggle,
+        )
+        self.auto_connect_checkbutton.pack(side=tk.LEFT, padx=(0, 8))
 
         self.disconnect_button = tk.Button(connection_frame, text="断开", command=self.disconnect, state=tk.DISABLED)
         self.disconnect_button.pack(side=tk.LEFT)
@@ -213,6 +256,104 @@ class ClientApp:
         self.received_folder.mkdir(parents=True, exist_ok=True)
         os.startfile(self.received_folder)
 
+    def one_click_connect(self) -> None:
+        if self.is_connected:
+            self.log("当前已连接")
+            return
+        self.log("正在一键搜索手机服务…")
+        self.start_auto_connect_attempt(manual_trigger=True)
+
+    def on_auto_connect_toggle(self) -> None:
+        self.auto_connect_enabled = bool(self.auto_connect_var.get())
+        self.save_auto_connect_enabled()
+        self.log("自动连接已开启" if self.auto_connect_enabled else "自动连接已关闭")
+        if self.auto_connect_enabled and not self.is_connected:
+            self.start_auto_connect_attempt(manual_trigger=False)
+
+    def auto_connect_tick(self) -> None:
+        if self.auto_connect_enabled and not self.is_connected:
+            self.start_auto_connect_attempt(manual_trigger=False)
+        self.root_window.after(2500, self.auto_connect_tick)
+
+    def start_auto_connect_attempt(self, manual_trigger: bool) -> None:
+        with self.auto_connect_lock:
+            if self.auto_connect_in_progress or self.is_connected:
+                return
+            self.auto_connect_in_progress = True
+        threading.Thread(target=self.auto_connect_worker, args=(manual_trigger,), daemon=True).start()
+
+    def auto_connect_worker(self, manual_trigger: bool) -> None:
+        try:
+            endpoint = self.discover_server(timeout_seconds=2.0)
+            if endpoint:
+                self.root_window.after(
+                    0,
+                    lambda ep=endpoint, manual=manual_trigger: self.handle_discovered_endpoint(ep, manual),
+                )
+            elif manual_trigger:
+                self.root_window.after(0, lambda: self.log("未发现已启动的手机服务，请改用扫码或手输 IP:端口"))
+        finally:
+            with self.auto_connect_lock:
+                self.auto_connect_in_progress = False
+
+    def discover_server(self, timeout_seconds: float) -> tuple[str, int] | None:
+        request_bytes = json.dumps(
+            {"type": DISCOVERY_REQUEST_TYPE, "client": "windows", "ts": int(time.time())},
+            ensure_ascii=False,
+        ).encode("utf-8")
+
+        deadline = time.time() + timeout_seconds
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_socket:
+            udp_socket.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            udp_socket.bind(("", 0))
+
+            while time.time() < deadline:
+                try:
+                    udp_socket.sendto(request_bytes, ("255.255.255.255", DISCOVERY_PORT))
+                except OSError:
+                    return None
+
+                wait_until = min(deadline, time.time() + 0.6)
+                while time.time() < wait_until:
+                    udp_socket.settimeout(max(0.05, wait_until - time.time()))
+                    try:
+                        payload, remote_addr = udp_socket.recvfrom(2048)
+                    except socket.timeout:
+                        break
+                    except OSError:
+                        return None
+
+                    try:
+                        response = json.loads(payload.decode("utf-8"))
+                    except Exception:
+                        continue
+
+                    if response.get("type") != DISCOVERY_RESPONSE_TYPE:
+                        continue
+
+                    ip_address = str(response.get("ip", "")).strip() or remote_addr[0]
+                    port_number = int(response.get("port", 0))
+                    if ip_address and 1 <= port_number <= 65535:
+                        return ip_address, port_number
+
+        return None
+
+    def handle_discovered_endpoint(self, endpoint: tuple[str, int], manual_trigger: bool) -> None:
+        if self.is_connected:
+            return
+
+        ip_address, port_number = endpoint
+        if self.last_discovered_endpoint != endpoint:
+            self.log(f"已发现手机服务: {ip_address}:{port_number}")
+            self.last_discovered_endpoint = endpoint
+
+        self.ip_entry.delete(0, tk.END)
+        self.ip_entry.insert(0, ip_address)
+        self.port_entry.delete(0, tk.END)
+        self.port_entry.insert(0, str(port_number))
+
+        self.connect_to_endpoint(ip_address, port_number, show_error=manual_trigger)
+
     def scan_qr_connect(self) -> None:
         scan_mode = messagebox.askyesnocancel(
             "扫码方式",
@@ -241,23 +382,12 @@ class ClientApp:
             messagebox.showerror("二维码无效", f"无法解析二维码内容:\n{qr_text}")
             return
 
-        ip_address = parsed.get("ip", "")
-        port_number = int(parsed.get("port", 0))
-        wifi_ssid = parsed.get("wifi_ssid", "")
-        wifi_password = parsed.get("wifi_password", "")
+        ip_address, port_number = parsed
         self.ip_entry.delete(0, tk.END)
         self.ip_entry.insert(0, ip_address)
         self.port_entry.delete(0, tk.END)
         self.port_entry.insert(0, str(port_number))
         self.log(f"扫码识别成功: {ip_address}:{port_number}")
-
-        if wifi_ssid:
-            self.log(f"二维码包含 Wi-Fi 信息，尝试自动连接: {wifi_ssid}")
-            connected = self.connect_wifi_by_profile(wifi_ssid, wifi_password)
-            if connected:
-                self.log(f"已触发 Wi-Fi 连接: {wifi_ssid}")
-            else:
-                self.log(f"自动连接 Wi-Fi 失败，请手动连接: {wifi_ssid}")
 
         if not self.is_connected:
             self.connect_to_server()
@@ -435,7 +565,7 @@ class ClientApp:
 
         return qr_data
 
-    def parse_qr_payload(self, qr_text: str) -> dict | None:
+    def parse_qr_payload(self, qr_text: str) -> tuple[str, int] | None:
         text = qr_text.strip()
 
         try:
@@ -443,12 +573,7 @@ class ClientApp:
             ip_address = str(payload.get("ip", "")).strip()
             port_number = int(payload.get("port", 0))
             if ip_address and 1 <= port_number <= 65535:
-                return {
-                    "ip": ip_address,
-                    "port": port_number,
-                    "wifi_ssid": str(payload.get("wifiSsid", "")).strip(),
-                    "wifi_password": str(payload.get("wifiPassword", "")).strip(),
-                }
+                return ip_address, port_number
         except Exception:
             pass
 
@@ -459,12 +584,7 @@ class ClientApp:
             port_text = (query.get("port") or [""])[0].strip()
             port_number = int(port_text)
             if ip_address and 1 <= port_number <= 65535:
-                return {
-                    "ip": ip_address,
-                    "port": port_number,
-                    "wifi_ssid": (query.get("ssid") or [""])[0].strip(),
-                    "wifi_password": (query.get("pwd") or [""])[0].strip(),
-                }
+                return ip_address, port_number
         except Exception:
             pass
 
@@ -473,98 +593,11 @@ class ClientApp:
                 ip_part, port_part = text.rsplit(":", 1)
                 port_number = int(port_part)
                 if ip_part and 1 <= port_number <= 65535:
-                    return {
-                        "ip": ip_part.strip(),
-                        "port": port_number,
-                        "wifi_ssid": "",
-                        "wifi_password": "",
-                    }
+                    return ip_part.strip(), port_number
             except Exception:
                 pass
 
         return None
-
-    def connect_wifi_by_profile(self, ssid: str, password: str) -> bool:
-        if not ssid:
-            return False
-
-        quick_connect_result = self.run_netsh(["wlan", "connect", f"name={ssid}", f"ssid={ssid}"])
-        if quick_connect_result.returncode == 0:
-            time.sleep(2)
-            return True
-
-        if not password:
-            self.log("二维码未包含热点密码，无法自动创建 Wi-Fi 配置")
-            return False
-
-        safe_ssid = ssid.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        safe_password = password.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-        profile_xml = f"""<?xml version=\"1.0\"?>
-<WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\">
-    <name>{safe_ssid}</name>
-    <SSIDConfig>
-        <SSID>
-            <name>{safe_ssid}</name>
-        </SSID>
-    </SSIDConfig>
-    <connectionType>ESS</connectionType>
-    <connectionMode>auto</connectionMode>
-    <MSM>
-        <security>
-            <authEncryption>
-                <authentication>WPA2PSK</authentication>
-                <encryption>AES</encryption>
-                <useOneX>false</useOneX>
-            </authEncryption>
-            <sharedKey>
-                <keyType>passPhrase</keyType>
-                <protected>false</protected>
-                <keyMaterial>{safe_password}</keyMaterial>
-            </sharedKey>
-        </security>
-    </MSM>
-</WLANProfile>
-"""
-
-        profile_file = None
-        try:
-            with tempfile.NamedTemporaryFile("w", suffix=".xml", delete=False, encoding="utf-8") as handle:
-                handle.write(profile_xml)
-                profile_file = handle.name
-
-            add_result = self.run_netsh(["wlan", "add", "profile", f"filename={profile_file}"])
-            if add_result.returncode != 0:
-                self.log(f"添加 Wi-Fi 配置失败: {add_result.stdout or add_result.stderr}")
-                return False
-
-            connect_result = self.run_netsh(["wlan", "connect", f"name={ssid}", f"ssid={ssid}"])
-            if connect_result.returncode != 0:
-                self.log(f"触发 Wi-Fi 连接失败: {connect_result.stdout or connect_result.stderr}")
-                return False
-
-            time.sleep(3)
-            return True
-        except Exception as connect_error:
-            self.log(f"自动连接 Wi-Fi 异常: {connect_error}")
-            return False
-        finally:
-            if profile_file and os.path.exists(profile_file):
-                try:
-                    os.remove(profile_file)
-                except OSError:
-                    pass
-
-    def run_netsh(self, arguments: list[str]) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            ["netsh", *arguments],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="ignore",
-            shell=False,
-            timeout=12,
-        )
 
     def log(self, message: str) -> None:
         timestamp = time.strftime("%H:%M:%S")
@@ -583,6 +616,7 @@ class ClientApp:
     def update_ui_for_connection(self, connected: bool) -> None:
         self.is_connected = connected
         self.connect_button.config(state=tk.DISABLED if connected else tk.NORMAL)
+        self.one_click_connect_button.config(state=tk.DISABLED if connected else tk.NORMAL)
         self.disconnect_button.config(state=tk.NORMAL if connected else tk.DISABLED)
 
         send_state = tk.NORMAL if connected else tk.DISABLED
@@ -606,6 +640,12 @@ class ClientApp:
             messagebox.showerror("错误", "端口必须是数字")
             return
 
+        self.connect_to_endpoint(ip_address, port_number, show_error=True)
+
+    def connect_to_endpoint(self, ip_address: str, port_number: int, show_error: bool) -> bool:
+        if self.is_connected:
+            return True
+
         try:
             connected_socket = socket.create_connection((ip_address, port_number), timeout=8)
             connected_socket.settimeout(None)
@@ -616,16 +656,18 @@ class ClientApp:
             self.update_ui_for_connection(True)
             self.log(f"已连接 {ip_address}:{port_number}")
             self.send_json({"type": "hello", "role": "windows_client"})
+            return True
         except Exception as connection_error:
+            if not show_error:
+                return False
+
             error_text = str(connection_error)
             if "timed out" in error_text.lower():
                 hint = (
                     "连接超时。\n\n"
                     "请优先使用手机 App 显示的热点局域网 IP（通常是 192.168.x.x），\n"
                     "不要用蜂窝网 IP。\n\n"
-                    "注意：仅输入 IP:端口 无法自动知道要连接哪个 Wi-Fi。\n"
-                    "建议用扫码连接（二维码里可包含 Wi-Fi 名称和密码）\n"
-                    "或先在 Windows 里手动连上热点。\n\n"
+                    "注意：无论扫码还是手输 IP:端口，电脑都需要先手动连上手机热点。\n\n"
                     "请确认：\n"
                     "1) 电脑已连接手机热点\n"
                     "2) 手机端状态是监听中\n"
@@ -634,6 +676,7 @@ class ClientApp:
                 messagebox.showerror("连接失败", hint)
             else:
                 messagebox.showerror("连接失败", error_text)
+            return False
 
     def disconnect(self) -> None:
         if self.connected_socket:

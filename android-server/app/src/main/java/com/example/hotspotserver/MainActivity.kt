@@ -1,6 +1,5 @@
 package com.example.hotspotserver
 
-import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
@@ -9,13 +8,9 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
-import android.net.wifi.SoftApConfiguration
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
-import android.os.Handler
-import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -24,8 +19,6 @@ import android.view.View
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
-import android.content.pm.PackageManager
 import androidx.documentfile.provider.DocumentFile
 import com.example.hotspotserver.databinding.ActivityMainBinding
 import com.google.zxing.BarcodeFormat
@@ -43,9 +36,13 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.Inet4Address
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
+import java.net.SocketTimeoutException
 import java.net.Socket
 import java.net.URLDecoder
 import java.nio.ByteBuffer
@@ -57,6 +54,9 @@ import java.util.Locale
 
 private const val FRAME_JSON = 1
 private const val FRAME_FILE_BYTES = 2
+private const val DISCOVERY_PORT = 5051
+private const val DISCOVERY_REQUEST_TYPE = "discover_hotspot_transfer"
+private const val DISCOVERY_RESPONSE_TYPE = "discover_hotspot_transfer_response"
 private const val PREFS_NAME = "hotspot_transfer"
 private const val PREF_RECEIVE_TREE_URI = "receive_tree_uri"
 
@@ -67,14 +67,12 @@ class MainActivity : AppCompatActivity() {
 
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
+    private var discoveryJob: Job? = null
+    private var discoverySocket: DatagramSocket? = null
     private var session: ClientSession? = null
     private var incomingFileState: IncomingFileState? = null
     private var receiveTreeUri: Uri? = null
     private var isQrVisible: Boolean = false
-    private var hotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
-    private var hotspotSsid: String = ""
-    private var hotspotPassword: String = ""
-    private var pendingServerStartPort: Int? = null
 
     private val sharedPrefs by lazy {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -104,23 +102,6 @@ class MainActivity : AppCompatActivity() {
                 appendLog("目录路径: ${readablePathFromTreeUri(uri)}")
             } catch (permissionError: Exception) {
                 appendLog("设置接收目录失败: ${permissionError.message}")
-            }
-        }
-
-    private val hotspotPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permissionResult ->
-            val allGranted = requiredHotspotPermissions().all { permission ->
-                permissionResult[permission] == true ||
-                    ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
-            }
-
-            val targetPort = pendingServerStartPort
-            pendingServerStartPort = null
-
-            if (allGranted && targetPort != null) {
-                startServerWithLocalHotspot(targetPort)
-            } else {
-                appendLog("未授予热点权限，无法自动开启本地热点")
             }
         }
 
@@ -171,53 +152,15 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        if (!hasHotspotPermissions()) {
-            pendingServerStartPort = port
-            hotspotPermissionLauncher.launch(requiredHotspotPermissions().toTypedArray())
-            appendLog("请求热点权限中…")
+        val candidates = findDeviceIpv4Candidates()
+        if (!hasUsableLanCandidate(candidates)) {
+            appendLog("未检测到可用局域网，请先开启热点或连接同一 Wi-Fi")
+            showNetworkSetupDialog()
             return
         }
 
-        if (!isLocationServiceEnabled()) {
-            appendLog("请先开启系统定位开关（用于本地热点能力）")
-            startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
-            return
-        }
-
-        startServerWithLocalHotspot(port)
-    }
-
-    private fun startServerWithLocalHotspot(port: Int) {
         setRunningUiState(running = true)
         binding.statusTextView.text = "状态: 启动中"
-
-        startLocalHotspotIfNeeded(
-            onReady = {
-                appendLog("本地热点已就绪: $hotspotSsid")
-                launchServerSocket(port)
-            },
-            onFailed = { reason ->
-                appendLog("本地热点启动失败: $reason")
-
-                val candidates = findDeviceIpv4Candidates()
-                if (!hasUsableLanCandidate(candidates)) {
-                    setRunningUiState(running = false)
-                    binding.statusTextView.text = "状态: 未启动"
-                    appendLog("未检测到可用局域网，请手动开启热点或连接同一 Wi-Fi")
-                    showNetworkSetupDialog()
-                    return@startLocalHotspotIfNeeded
-                }
-
-                appendLog("将使用现有局域网继续启动服务")
-                launchServerSocket(port)
-            },
-        )
-    }
-
-    private fun launchServerSocket(port: Int) {
-        if (acceptJob != null) {
-            return
-        }
 
         acceptJob = activityScope.launch(Dispatchers.IO) {
             try {
@@ -233,6 +176,8 @@ class MainActivity : AppCompatActivity() {
                     appendLog("服务端启动: 0.0.0.0:$port")
                 }
 
+                startDiscoveryResponder(port)
+
                 while (true) {
                     val acceptedSocket = serverSocket?.accept() ?: break
                     withContext(Dispatchers.Main) {
@@ -246,6 +191,7 @@ class MainActivity : AppCompatActivity() {
                 }
             } finally {
                 withContext(Dispatchers.Main) {
+                    stopDiscoveryResponder()
                     serverSocket?.closeQuietly()
                     serverSocket = null
                     acceptJob = null
@@ -259,7 +205,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopServer() {
-        stopLocalHotspot()
+        stopDiscoveryResponder()
         acceptJob?.cancel()
         acceptJob = null
         serverSocket?.closeQuietly()
@@ -780,21 +726,11 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val wifiCredentials = resolveAutoWifiCredentials()
-        val wifiSsid = wifiCredentials.first
-        val wifiPassword = wifiCredentials.second
-
-        val qrJson = JSONObject()
+        val qrPayload = JSONObject()
             .put("type", "hotspot_transfer")
             .put("ip", ipAddress)
             .put("port", port)
-        if (wifiSsid.isNotBlank()) {
-            qrJson.put("wifiSsid", wifiSsid)
-        }
-        if (wifiPassword.isNotBlank()) {
-            qrJson.put("wifiPassword", wifiPassword)
-        }
-        val qrPayload = qrJson.toString()
+            .toString()
 
         try {
             val bitMatrix = MultiFormatWriter().encode(qrPayload, BarcodeFormat.QR_CODE, 720, 720)
@@ -808,146 +744,9 @@ class MainActivity : AppCompatActivity() {
             binding.connectionQrImageView.visibility = View.VISIBLE
             binding.showQrButton.text = "隐藏连接二维码"
             isQrVisible = true
-            if (wifiSsid.isNotBlank()) {
-                appendLog("连接二维码已生成: $ipAddress:$port，已包含 Wi-Fi 信息")
-            } else {
-                appendLog("连接二维码已生成: $ipAddress:$port（未读取到热点信息）")
-            }
+            appendLog("连接二维码已生成: $ipAddress:$port")
         } catch (error: Exception) {
             appendLog("二维码生成失败: ${error.message}")
-        }
-    }
-
-    private fun resolveAutoWifiCredentials(): Pair<String, String> {
-        if (hotspotSsid.isNotBlank()) {
-            return Pair(hotspotSsid, hotspotPassword)
-        }
-
-        val candidateKeys = listOf(
-            Pair("soft_ap_ssid", "soft_ap_password"),
-            Pair("wifi_ap_ssid", "wifi_ap_passwd"),
-            Pair("wifi_ap_ssid", "wifi_ap_password"),
-        )
-
-        for ((ssidKey, passwordKey) in candidateKeys) {
-            val ssid = Settings.Global.getString(contentResolver, ssidKey)
-                ?.trim()
-                ?.trim('"')
-                .orEmpty()
-            if (ssid.isBlank()) {
-                continue
-            }
-            val password = Settings.Global.getString(contentResolver, passwordKey)
-                ?.trim()
-                ?.trim('"')
-                .orEmpty()
-            return Pair(ssid, password)
-        }
-        return Pair("", "")
-    }
-
-    private fun requiredHotspotPermissions(): List<String> {
-        val permissions = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            permissions += Manifest.permission.NEARBY_WIFI_DEVICES
-        }
-        return permissions
-    }
-
-    private fun hasHotspotPermissions(): Boolean {
-        return requiredHotspotPermissions().all { permission ->
-            ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
-        }
-    }
-
-    private fun isLocationServiceEnabled(): Boolean {
-        return try {
-            Settings.Secure.getInt(contentResolver, Settings.Secure.LOCATION_MODE) != Settings.Secure.LOCATION_MODE_OFF
-        } catch (_: Exception) {
-            true
-        }
-    }
-
-    private fun startLocalHotspotIfNeeded(onReady: () -> Unit, onFailed: (String) -> Unit) {
-        if (hotspotReservation != null && hotspotSsid.isNotBlank()) {
-            onReady()
-            return
-        }
-
-        val wifiManager = applicationContext.getSystemService(WifiManager::class.java)
-        if (wifiManager == null) {
-            onFailed("无法获取 WifiManager")
-            return
-        }
-
-        try {
-            wifiManager.startLocalOnlyHotspot(
-                object : WifiManager.LocalOnlyHotspotCallback() {
-                    override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation) {
-                        hotspotReservation?.close()
-                        hotspotReservation = reservation
-                        updateHotspotCredentials(reservation)
-                        updateNetworkInfo()
-                        onReady()
-                    }
-
-                    override fun onStopped() {
-                        stopLocalHotspot()
-                        appendLog("本地热点已停止")
-                    }
-
-                    override fun onFailed(reason: Int) {
-                        stopLocalHotspot()
-                        onFailed("${hotspotErrorMessage(reason)}($reason)")
-                    }
-                },
-                Handler(Looper.getMainLooper()),
-            )
-        } catch (securityError: SecurityException) {
-            onFailed("权限不足: ${securityError.message}")
-        } catch (startError: Exception) {
-            onFailed(startError.message ?: "未知错误")
-        }
-    }
-
-    private fun updateHotspotCredentials(reservation: WifiManager.LocalOnlyHotspotReservation) {
-        var ssid = ""
-        var password = ""
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val config: SoftApConfiguration? = reservation.softApConfiguration
-            ssid = config?.ssid.orEmpty().trim().trim('"')
-            password = config?.passphrase.orEmpty().trim().trim('"')
-        }
-
-        if (ssid.isBlank()) {
-            @Suppress("DEPRECATION")
-            val legacyConfig = reservation.wifiConfiguration
-            @Suppress("DEPRECATION")
-            val legacySsid = legacyConfig?.SSID.orEmpty().trim().trim('"')
-            @Suppress("DEPRECATION")
-            val legacyPassword = legacyConfig?.preSharedKey.orEmpty().trim().trim('"')
-            ssid = legacySsid
-            password = legacyPassword
-        }
-
-        hotspotSsid = ssid
-        hotspotPassword = password
-    }
-
-    private fun stopLocalHotspot() {
-        hotspotReservation?.close()
-        hotspotReservation = null
-        hotspotSsid = ""
-        hotspotPassword = ""
-    }
-
-    private fun hotspotErrorMessage(reason: Int): String {
-        return when (reason) {
-            WifiManager.LocalOnlyHotspotCallback.ERROR_NO_CHANNEL -> "无可用信道"
-            WifiManager.LocalOnlyHotspotCallback.ERROR_INCOMPATIBLE_MODE -> "与当前 Wi-Fi 模式冲突"
-            WifiManager.LocalOnlyHotspotCallback.ERROR_TETHERING_DISALLOWED -> "系统禁止开启本地热点"
-            else -> "本地热点启动失败"
         }
     }
 
@@ -959,6 +758,77 @@ class MainActivity : AppCompatActivity() {
         if (logMessage) {
             appendLog("连接二维码已收起")
         }
+    }
+
+    private fun startDiscoveryResponder(port: Int) {
+        if (discoveryJob != null) {
+            return
+        }
+
+        discoveryJob = activityScope.launch(Dispatchers.IO) {
+            var localSocket: DatagramSocket? = null
+            try {
+                localSocket = DatagramSocket(null).apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(DISCOVERY_PORT))
+                    broadcast = true
+                    soTimeout = 1200
+                }
+                discoverySocket = localSocket
+
+                val buffer = ByteArray(2048)
+                while (true) {
+                    val requestPacket = DatagramPacket(buffer, buffer.size)
+                    try {
+                        localSocket.receive(requestPacket)
+                    } catch (_: SocketTimeoutException) {
+                        continue
+                    }
+
+                    val requestText = requestPacket.data
+                        .copyOfRange(0, requestPacket.length)
+                        .toString(Charsets.UTF_8)
+                    val request = try {
+                        JSONObject(requestText)
+                    } catch (_: Exception) {
+                        continue
+                    }
+
+                    if (request.optString("type") != DISCOVERY_REQUEST_TYPE) {
+                        continue
+                    }
+
+                    val ipAddress = preferredConnectionIp() ?: continue
+                    val responseText = JSONObject()
+                        .put("type", DISCOVERY_RESPONSE_TYPE)
+                        .put("ip", ipAddress)
+                        .put("port", port)
+                        .toString()
+                    val responseBytes = responseText.toByteArray(Charsets.UTF_8)
+                    val responsePacket = DatagramPacket(
+                        responseBytes,
+                        responseBytes.size,
+                        requestPacket.address,
+                        requestPacket.port,
+                    )
+                    localSocket.send(responsePacket)
+                }
+            } catch (_: Exception) {
+            } finally {
+                localSocket?.close()
+                if (discoverySocket === localSocket) {
+                    discoverySocket = null
+                }
+                discoveryJob = null
+            }
+        }
+    }
+
+    private fun stopDiscoveryResponder() {
+        discoveryJob?.cancel()
+        discoveryJob = null
+        discoverySocket?.close()
+        discoverySocket = null
     }
 
     private fun preferredConnectionIp(): String? {
