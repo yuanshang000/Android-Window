@@ -68,7 +68,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install packaging tools
-        run: python -m pip install --upgrade pip pyinstaller opencv-python
+        run: python -m pip install --upgrade pip pyinstaller opencv-python zxing-cpp
 
       - name: Validate client syntax
         run: python -m py_compile client.py

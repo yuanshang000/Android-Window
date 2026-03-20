@@ -15,6 +15,11 @@ try:
 except Exception:
     cv2 = None
 
+try:
+    import zxingcpp
+except Exception:
+    zxingcpp = None
+
 
 FRAME_JSON = 1
 FRAME_FILE_BYTES = 2
@@ -222,12 +227,39 @@ class ClientApp:
         if not self.is_connected:
             self.connect_to_server()
 
-    def scan_qr_from_camera(self, timeout_seconds: int) -> str | None:
-        if cv2 is None:
-            messagebox.showerror("缺少依赖", "未安装 opencv-python，无法使用摄像头扫码")
+    def decode_qr_text(self, frame) -> str | None:
+        if zxingcpp is None:
             return None
 
-        detector = cv2.QRCodeDetector()
+        candidates = [frame]
+        try:
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if cv2 is not None else frame
+            candidates.append(gray)
+            if cv2 is not None:
+                candidates.append(cv2.resize(gray, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_LINEAR))
+                candidates.append(cv2.resize(gray, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_LINEAR))
+        except Exception:
+            pass
+
+        for candidate in candidates:
+            try:
+                results = zxingcpp.read_barcodes(candidate)
+                for result in results:
+                    if getattr(result, "text", ""):
+                        return result.text.strip()
+            except Exception:
+                continue
+
+        return None
+
+    def scan_qr_from_camera(self, timeout_seconds: int) -> str | None:
+        if cv2 is None:
+            messagebox.showerror("缺少依赖", "未安装 opencv-python，无法使用摄像头")
+            return None
+        if zxingcpp is None:
+            messagebox.showerror("缺少依赖", "未安装 zxing-cpp，无法进行高精度二维码识别")
+            return None
+
         camera = cv2.VideoCapture(0)
         if not camera.isOpened():
             self.log("摄像头不可用")
@@ -241,17 +273,11 @@ class ClientApp:
                 ok, frame = camera.read()
                 if not ok:
                     continue
-                data, points, _ = detector.detectAndDecode(frame)
-                if points is not None and len(points) > 0:
-                    pts = points.astype(int)
-                    for idx in range(len(pts[0])):
-                        p1 = tuple(pts[0][idx])
-                        p2 = tuple(pts[0][(idx + 1) % len(pts[0])])
-                        cv2.line(frame, p1, p2, (0, 255, 0), 2)
                 cv2.imshow(window_name, frame)
 
-                if data:
-                    qr_data = data.strip()
+                decoded = self.decode_qr_text(frame)
+                if decoded:
+                    qr_data = decoded
                     break
                 if cv2.waitKey(1) & 0xFF in (ord("q"), ord("Q")):
                     break
@@ -263,7 +289,10 @@ class ClientApp:
 
     def scan_qr_from_image(self) -> str | None:
         if cv2 is None:
-            messagebox.showerror("缺少依赖", "未安装 opencv-python，无法解析二维码图片")
+            messagebox.showerror("缺少依赖", "未安装 opencv-python，无法读取图片")
+            return None
+        if zxingcpp is None:
+            messagebox.showerror("缺少依赖", "未安装 zxing-cpp，无法解析二维码图片")
             return None
 
         image_path = filedialog.askopenfilename(
@@ -278,9 +307,7 @@ class ClientApp:
             messagebox.showerror("读取失败", "无法读取该图片")
             return None
 
-        detector = cv2.QRCodeDetector()
-        data, _, _ = detector.detectAndDecode(image)
-        return data.strip() if data else None
+        return self.decode_qr_text(image)
 
     def parse_qr_payload(self, qr_text: str) -> tuple[str, int] | None:
         text = qr_text.strip()
