@@ -155,6 +155,9 @@ class ClientApp:
         self.open_folder_button = tk.Button(folder_frame, text="打开目录", command=self.open_receive_folder)
         self.open_folder_button.pack(side=tk.LEFT, padx=(8, 0))
 
+        self.open_download_button = tk.Button(folder_frame, text="打开下载", command=self.open_download_folder)
+        self.open_download_button.pack(side=tk.LEFT, padx=(8, 0))
+
         message_frame = tk.Frame(self.root_window)
         message_frame.pack(fill=tk.X, padx=12, pady=6)
 
@@ -185,6 +188,11 @@ class ClientApp:
     def open_receive_folder(self) -> None:
         self.received_folder.mkdir(parents=True, exist_ok=True)
         os.startfile(self.received_folder)
+
+    def open_download_folder(self) -> None:
+        download_folder = self.default_receive_folder()
+        download_folder.mkdir(parents=True, exist_ok=True)
+        os.startfile(download_folder)
 
     def log(self, message: str) -> None:
         timestamp = time.strftime("%H:%M:%S")

@@ -105,6 +105,9 @@ class MainActivity : AppCompatActivity() {
         binding.chooseReceiveFolderButton.setOnClickListener {
             pickReceiveFolderLauncher.launch(receiveTreeUri)
         }
+        binding.openDownloadFolderButton.setOnClickListener {
+            openDownloadFolder()
+        }
 
         updateNetworkInfo()
         updateReceiveFolderInfo()
@@ -677,6 +680,30 @@ class MainActivity : AppCompatActivity() {
         } else {
             "接收目录: 默认目录\n${defaultReceiveDirPath()}"
         }
+    }
+
+    private fun openDownloadFolder() {
+        val intents = listOf(
+            Intent("android.intent.action.VIEW_DOWNLOADS"),
+            Intent(Intent.ACTION_VIEW).apply {
+                val downloadsUri = DocumentsContract.buildDocumentUri(
+                    "com.android.externalstorage.documents",
+                    "primary:Download",
+                )
+                setDataAndType(downloadsUri, "vnd.android.document/directory")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            },
+            Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS),
+        )
+
+        for (intent in intents) {
+            if (intent.resolveActivity(packageManager) != null) {
+                startActivity(intent)
+                appendLog("已打开下载目录")
+                return
+            }
+        }
+        appendLog("无法打开下载目录，请手动到文件管理器查看")
     }
 
     private fun updateNetworkInfo() {
