@@ -713,8 +713,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val wifiSsid = binding.wifiSsidEditText.text?.toString()?.trim().orEmpty()
-        val wifiPassword = binding.wifiPasswordEditText.text?.toString()?.trim().orEmpty()
+        val wifiCredentials = resolveAutoWifiCredentials()
+        val wifiSsid = wifiCredentials.first
+        val wifiPassword = wifiCredentials.second
 
         val qrJson = JSONObject()
             .put("type", "hotspot_transfer")
@@ -741,13 +742,37 @@ class MainActivity : AppCompatActivity() {
             binding.showQrButton.text = "隐藏连接二维码"
             isQrVisible = true
             if (wifiSsid.isNotBlank()) {
-                appendLog("连接二维码已生成: $ipAddress:$port，包含 Wi-Fi: $wifiSsid")
+                appendLog("连接二维码已生成: $ipAddress:$port，已包含 Wi-Fi 信息")
             } else {
-                appendLog("连接二维码已生成: $ipAddress:$port")
+                appendLog("连接二维码已生成: $ipAddress:$port（未读取到热点信息）")
             }
         } catch (error: Exception) {
             appendLog("二维码生成失败: ${error.message}")
         }
+    }
+
+    private fun resolveAutoWifiCredentials(): Pair<String, String> {
+        val candidateKeys = listOf(
+            Pair("soft_ap_ssid", "soft_ap_password"),
+            Pair("wifi_ap_ssid", "wifi_ap_passwd"),
+            Pair("wifi_ap_ssid", "wifi_ap_password"),
+        )
+
+        for ((ssidKey, passwordKey) in candidateKeys) {
+            val ssid = Settings.Global.getString(contentResolver, ssidKey)
+                ?.trim()
+                ?.trim('"')
+                .orEmpty()
+            if (ssid.isBlank()) {
+                continue
+            }
+            val password = Settings.Global.getString(contentResolver, passwordKey)
+                ?.trim()
+                ?.trim('"')
+                .orEmpty()
+            return Pair(ssid, password)
+        }
+        return Pair("", "")
     }
 
     private fun hideConnectionQr(logMessage: Boolean) {

@@ -485,6 +485,18 @@ class ClientApp:
         return None
 
     def connect_wifi_by_profile(self, ssid: str, password: str) -> bool:
+        if not ssid:
+            return False
+
+        quick_connect_result = self.run_netsh(["wlan", "connect", f"name={ssid}", f"ssid={ssid}"])
+        if quick_connect_result.returncode == 0:
+            time.sleep(2)
+            return True
+
+        if not password:
+            self.log("二维码未包含热点密码，无法自动创建 Wi-Fi 配置")
+            return False
+
         safe_ssid = ssid.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         safe_password = password.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 

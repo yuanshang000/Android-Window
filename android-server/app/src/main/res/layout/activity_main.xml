@@ -50,23 +50,6 @@
             android:text="Stop" />
     </LinearLayout>
 
-    <EditText
-        android:id="@+id/wifiSsidEditText"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:hint="Wi-Fi SSID (for auto connect)"
-        android:singleLine="true" />
-
-    <EditText
-        android:id="@+id/wifiPasswordEditText"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:hint="Wi-Fi Password (optional)"
-        android:inputType="textPassword"
-        android:singleLine="true" />
-
     <TextView
         android:id="@+id/ipTextView"
         android:layout_width="match_parent"
