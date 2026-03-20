@@ -25,7 +25,6 @@
             android:ems="6"
             android:inputType="number"
             android:text="5050" />
-
     </LinearLayout>
 
     <LinearLayout
@@ -49,7 +48,6 @@
             android:layout_weight="1"
             android:enabled="false"
             android:text="Stop" />
-
     </LinearLayout>
 
     <TextView
@@ -89,6 +87,22 @@
         android:text="打开下载文件夹" />
 
     <Button
+        android:id="@+id/showQrButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:text="显示连接二维码" />
+
+    <ImageView
+        android:id="@+id/connectionQrImageView"
+        android:layout_width="220dp"
+        android:layout_height="220dp"
+        android:layout_gravity="center_horizontal"
+        android:layout_marginTop="8dp"
+        android:contentDescription="连接二维码"
+        android:visibility="gone" />
+
+    <Button
         android:id="@+id/pickFileButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -116,7 +130,6 @@
             android:layout_marginStart="8dp"
             android:enabled="false"
             android:text="发送" />
-
     </LinearLayout>
 
     <Button
@@ -145,7 +158,6 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:textIsSelectable="true" />
-
     </ScrollView>
 
 </LinearLayout>

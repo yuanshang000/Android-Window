@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -13,11 +15,14 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.view.View
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.documentfile.provider.DocumentFile
 import com.example.hotspotserver.databinding.ActivityMainBinding
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.MultiFormatWriter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -107,6 +112,9 @@ class MainActivity : AppCompatActivity() {
         }
         binding.openDownloadFolderButton.setOnClickListener {
             openDownloadFolder()
+        }
+        binding.showQrButton.setOnClickListener {
+            showConnectionQr()
         }
 
         updateNetworkInfo()
@@ -680,6 +688,47 @@ class MainActivity : AppCompatActivity() {
         } else {
             "接收目录: 默认目录\n${defaultReceiveDirPath()}"
         }
+    }
+
+    private fun showConnectionQr() {
+        val ipAddress = preferredConnectionIp()
+        if (ipAddress.isNullOrBlank()) {
+            appendLog("无法生成二维码：未找到可用 IP")
+            return
+        }
+
+        val port = binding.portEditText.text?.toString()?.trim()?.toIntOrNull()
+        if (port == null || port !in 1..65535) {
+            appendLog("无法生成二维码：端口无效")
+            return
+        }
+
+        val qrPayload = JSONObject()
+            .put("type", "hotspot_transfer")
+            .put("ip", ipAddress)
+            .put("port", port)
+            .toString()
+
+        try {
+            val bitMatrix = MultiFormatWriter().encode(qrPayload, BarcodeFormat.QR_CODE, 720, 720)
+            val bitmap = Bitmap.createBitmap(bitMatrix.width, bitMatrix.height, Bitmap.Config.ARGB_8888)
+            for (x in 0 until bitMatrix.width) {
+                for (y in 0 until bitMatrix.height) {
+                    bitmap.setPixel(x, y, if (bitMatrix.get(x, y)) Color.BLACK else Color.WHITE)
+                }
+            }
+            binding.connectionQrImageView.setImageBitmap(bitmap)
+            binding.connectionQrImageView.visibility = View.VISIBLE
+            appendLog("连接二维码已生成: $ipAddress:$port")
+        } catch (error: Exception) {
+            appendLog("二维码生成失败: ${error.message}")
+        }
+    }
+
+    private fun preferredConnectionIp(): String? {
+        val candidates = findDeviceIpv4Candidates()
+        val preferred = candidates.firstOrNull { !isLikelyCellularInterface(it.interfaceName) }
+        return preferred?.address ?: candidates.firstOrNull()?.address
     }
 
     private fun openDownloadFolder() {

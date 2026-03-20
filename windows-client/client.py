@@ -8,6 +8,13 @@ import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext
+from urllib.parse import parse_qs, urlparse
+
+try:
+    import cv2
+except Exception:
+    cv2 = None
+
 
 FRAME_JSON = 1
 FRAME_FILE_BYTES = 2
@@ -62,7 +69,7 @@ class ClientApp:
     def __init__(self, root_window: tk.Tk):
         self.root_window = root_window
         self.root_window.title("Hotspot Transfer Client")
-        self.root_window.geometry("960x700")
+        self.root_window.geometry("980x720")
 
         self.connected_socket: socket.socket | None = None
         self.frame_socket: FrameSocket | None = None
@@ -128,6 +135,9 @@ class ClientApp:
         self.disconnect_button = tk.Button(connection_frame, text="断开", command=self.disconnect, state=tk.DISABLED)
         self.disconnect_button.pack(side=tk.LEFT)
 
+        self.scan_qr_button = tk.Button(connection_frame, text="扫码连接", command=self.scan_qr_connect)
+        self.scan_qr_button.pack(side=tk.LEFT, padx=(8, 0))
+
         action_frame = tk.Frame(self.root_window)
         action_frame.pack(fill=tk.X, padx=12, pady=6)
 
@@ -154,9 +164,6 @@ class ClientApp:
 
         self.open_folder_button = tk.Button(folder_frame, text="打开目录", command=self.open_receive_folder)
         self.open_folder_button.pack(side=tk.LEFT, padx=(8, 0))
-
-        self.open_download_button = tk.Button(folder_frame, text="打开下载", command=self.open_download_folder)
-        self.open_download_button.pack(side=tk.LEFT, padx=(8, 0))
 
         message_frame = tk.Frame(self.root_window)
         message_frame.pack(fill=tk.X, padx=12, pady=6)
@@ -189,10 +196,125 @@ class ClientApp:
         self.received_folder.mkdir(parents=True, exist_ok=True)
         os.startfile(self.received_folder)
 
-    def open_download_folder(self) -> None:
-        download_folder = self.default_receive_folder()
-        download_folder.mkdir(parents=True, exist_ok=True)
-        os.startfile(download_folder)
+    def scan_qr_connect(self) -> None:
+        qr_text = self.scan_qr_from_camera(timeout_seconds=20)
+        if not qr_text:
+            choose_image = messagebox.askyesno("未识别到二维码", "摄像头未识别到二维码，是否改为选择二维码图片？")
+            if choose_image:
+                qr_text = self.scan_qr_from_image()
+
+        if not qr_text:
+            self.log("扫码连接取消或识别失败")
+            return
+
+        parsed = self.parse_qr_payload(qr_text)
+        if not parsed:
+            messagebox.showerror("二维码无效", f"无法解析二维码内容:\n{qr_text}")
+            return
+
+        ip_address, port_number = parsed
+        self.ip_entry.delete(0, tk.END)
+        self.ip_entry.insert(0, ip_address)
+        self.port_entry.delete(0, tk.END)
+        self.port_entry.insert(0, str(port_number))
+        self.log(f"扫码识别成功: {ip_address}:{port_number}")
+
+        if not self.is_connected:
+            self.connect_to_server()
+
+    def scan_qr_from_camera(self, timeout_seconds: int) -> str | None:
+        if cv2 is None:
+            messagebox.showerror("缺少依赖", "未安装 opencv-python，无法使用摄像头扫码")
+            return None
+
+        detector = cv2.QRCodeDetector()
+        camera = cv2.VideoCapture(0)
+        if not camera.isOpened():
+            self.log("摄像头不可用")
+            return None
+
+        start = time.time()
+        qr_data = None
+        window_name = "扫码连接 - 按 Q 取消"
+        try:
+            while time.time() - start < timeout_seconds:
+                ok, frame = camera.read()
+                if not ok:
+                    continue
+                data, points, _ = detector.detectAndDecode(frame)
+                if points is not None and len(points) > 0:
+                    pts = points.astype(int)
+                    for idx in range(len(pts[0])):
+                        p1 = tuple(pts[0][idx])
+                        p2 = tuple(pts[0][(idx + 1) % len(pts[0])])
+                        cv2.line(frame, p1, p2, (0, 255, 0), 2)
+                cv2.imshow(window_name, frame)
+
+                if data:
+                    qr_data = data.strip()
+                    break
+                if cv2.waitKey(1) & 0xFF in (ord("q"), ord("Q")):
+                    break
+        finally:
+            camera.release()
+            cv2.destroyAllWindows()
+
+        return qr_data
+
+    def scan_qr_from_image(self) -> str | None:
+        if cv2 is None:
+            messagebox.showerror("缺少依赖", "未安装 opencv-python，无法解析二维码图片")
+            return None
+
+        image_path = filedialog.askopenfilename(
+            title="选择二维码图片",
+            filetypes=[("Image", "*.png;*.jpg;*.jpeg;*.bmp;*.webp")],
+        )
+        if not image_path:
+            return None
+
+        image = cv2.imread(image_path)
+        if image is None:
+            messagebox.showerror("读取失败", "无法读取该图片")
+            return None
+
+        detector = cv2.QRCodeDetector()
+        data, _, _ = detector.detectAndDecode(image)
+        return data.strip() if data else None
+
+    def parse_qr_payload(self, qr_text: str) -> tuple[str, int] | None:
+        text = qr_text.strip()
+
+        try:
+            payload = json.loads(text)
+            ip_address = str(payload.get("ip", "")).strip()
+            port_number = int(payload.get("port", 0))
+            if ip_address and 1 <= port_number <= 65535:
+                return ip_address, port_number
+        except Exception:
+            pass
+
+        try:
+            parsed = urlparse(text)
+            query = parse_qs(parsed.query)
+            ip_address = (query.get("ip") or [""])[0].strip()
+            port_text = (query.get("port") or [""])[0].strip()
+            port_number = int(port_text)
+            if ip_address and 1 <= port_number <= 65535:
+                return ip_address, port_number
+        except Exception:
+            pass
+
+        if ":" in text:
+            try:
+                ip_part, port_part = text.rsplit(":", 1)
+                port_number = int(port_part)
+                if ip_part and 1 <= port_number <= 65535:
+                    return ip_part.strip(), port_number
+            except Exception:
+                pass
+
+        return None
 
     def log(self, message: str) -> None:
         timestamp = time.strftime("%H:%M:%S")
@@ -255,7 +377,7 @@ class ClientApp:
                     "请先在 Windows 系统里手动连上手机热点。\n\n"
                     "请确认：\n"
                     "1) 电脑已连接手机热点\n"
-                    "2) 手机端状态是“监听中”\n"
+                    "2) 手机端状态是监听中\n"
                     "3) 端口一致（例如 5050）"
                 )
                 messagebox.showerror("连接失败", hint)

@@ -1,29 +1,32 @@
 # Hotspot Transfer MVP
 
-安卓作为服务端，Windows 作为客户端，在同一热点/局域网通过 `IP:端口` 直连传输。
+安卓作为服务端，Windows 作为客户端，通过热点/局域网 `IP:端口` 直连传输。
 
-## 当前功能
+## 功能
 
 - 文件双向传输
 - 文本消息互发
 - 手动剪贴板同步
-- 两端支持“打开下载文件夹”快捷按钮
+- 安卓生成连接二维码
+- Windows 扫码自动填充并连接
 
-## 接收目录
+## 目录与按钮说明
 
-### Windows
+### Windows 客户端
 
 - 默认接收目录：`C:\Users\<用户名>\Downloads`
-- 可在客户端点击 `选择目录` 自定义
-- 可点击 `打开目录` 打开当前接收目录
-- 可点击 `打开下载` 直接打开系统下载目录
+- `选择目录`：自定义接收目录
+- `打开目录`：打开当前接收目录
+- `扫码连接`：用摄像头/二维码图片识别 `IP:端口`
 
-### Android
+> 已按要求移除重复的 `打开下载` 按钮，仅保留 `打开目录`。
+
+### Android 服务端
 
 - 默认接收目录：`/storage/emulated/0/Download/`
-- 可点击 `选择接收目录（可选）` 选择自定义目录
-- 可点击 `打开下载文件夹` 快速打开下载目录
-- 自定义目录显示为可读路径（不再只显示 `content://...`）
+- `选择接收目录（可选）`：设置自定义目录
+- `打开下载文件夹`：跳转系统下载目录
+- `显示连接二维码`：展示包含 `ip` 和 `port` 的连接二维码
 
 ## 本地运行
 
@@ -31,8 +34,8 @@
 
 1. Android Studio 打开 `android-server/`
 2. 手机开启热点
-3. 启动 App 并点击 `Start Server`
-4. 在 Windows 客户端输入显示的 `IP:端口`
+3. 启动 App，点击 `Start Server`
+4. Windows 端可手输 `IP:端口` 或点击 `扫码连接`
 
 ### Windows
 
@@ -46,4 +49,4 @@ python client.py
 工作流：`.github/workflows/build-hotspot-transfer.yml`
 
 - Android：构建 `app-debug.apk`
-- Windows：构建 `HotspotTransferClient.exe`
+- Windows：构建 `HotspotTransferClient.exe`（含 OpenCV 依赖）
