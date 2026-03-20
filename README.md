@@ -1,98 +1,112 @@
-﻿# Hotspot Transfer锛圓ndroid 鈫?Windows锛?
-鏈」鐩槸涓€涓?*鍏嶇櫥褰曘€佸眬鍩熺綉鐩磋繛**鐨勬枃浠?鏂囨湰浼犺緭宸ュ叿锛?
-- 鎵嬫満锛圓ndroid锛変綔涓烘湇鍔＄
-- 鐢佃剳锛圵indows锛変綔涓哄鎴风
-- 閫氳繃鍚屼竴鐑偣鎴栧悓涓€ Wi鈥慒i 缃戠粶浼犺緭
-- 褰撳墠鐗堟湰锛歚v1.0.1`
+# Hotspot Transfer（Android ↔ Windows）
 
-> 璇存槑锛氬綋鍓嶆柟妗堜负鈥滀粎灞€鍩熺綉鐩磋繛锛屼笉鍔犲瘑鈥濓紝閫傚悎浣犺繖绉嶄釜浜鸿嚜鐢ㄥ満鏅紝杩芥眰閫熷害涓庢槗鐢ㄦ€с€?
----
+> 默认中文说明（English section is at the bottom）
 
-## 1. 鍔熻兘鎬昏
+一个用于 **Android 手机与 Windows 电脑** 之间的局域网直连传输工具：
 
-- 鏂囦欢鍙屽悜浼犺緭锛圓ndroid 鈫?Windows锛?- 鏂囨湰娑堟伅浜掑彂
-- 鍓创鏉垮唴瀹瑰彂閫?- Android 鏄剧ず杩炴帴浜岀淮鐮侊紝Windows 鎵爜杩炴帴
-- Windows 涓€閿繛鎺?/ 鑷姩杩炴帴锛堝悓缃戞鏈嶅姟鍙戠幇锛?- 澶ф枃浠朵紶杈撹繘搴︽樉绀猴紙鍙戦€佺 + 鎺ユ敹绔級
-- Android 鏃ュ織鏀寔涓€閿竻绌?
----
-
-## 2. 榛樿璺緞涓庢寜閽鏄?
-## Windows 瀹㈡埛绔?
-- 榛樿鎺ユ敹鐩綍锛歚C:\Users\<浣犵殑鐢ㄦ埛鍚?\Downloads`
-- `閫夋嫨鐩綍`锛氳嚜瀹氫箟鎺ユ敹鐩綍
-- `鎵撳紑鐩綍`锛氭墦寮€褰撳墠鎺ユ敹鐩綍
-- `涓€閿繛鎺锛氱珛鍗虫悳绱㈠悓缃戞鎵嬫満鏈嶅姟
-- `鑷姩杩炴帴`锛氬悗鍙板畾鏈熸悳绱㈠苟鑷姩杩炴帴
-- `鎵爜杩炴帴`锛氭敮鎸佹憚鍍忓ご鎵爜 / 灞忓箷妗嗘壂鐮?
-## Android 鏈嶅姟绔?
-- 榛樿鎺ユ敹鐩綍锛歚/storage/emulated/0/Download/`
-- `閫夋嫨鎺ユ敹鐩綍锛堝彲閫夛級`锛氳缃嚜瀹氫箟鎺ユ敹鐩綍
-- `鎵撳紑涓嬭浇鏂囦欢澶筦锛氭墦寮€绯荤粺涓嬭浇鐩綍
-- `鏄剧ず杩炴帴浜岀淮鐮乣锛氬睍绀?闅愯棌杩炴帴浜岀淮鐮?- `娓呯┖鏃ュ織`锛氫竴閿竻绌哄綋鍓嶆棩蹇?
----
-
-## 3. 浣跨敤姝ラ锛堟帹鑽愰『搴忥級
-
-## 绗竴姝ワ細鍏堣涓ょ鍦ㄥ悓涓€灞€鍩熺綉
-
-鍙€変换鎰忎竴绉嶏細
-
-1. 鐢佃剳杩炴帴鎵嬫満鐑偣
-2. 鎵嬫満鍜岀數鑴戣繛鎺ュ悓涓€涓矾鐢卞櫒 Wi鈥慒i
-
-> 蹇呴』鍚岀綉娈碉紝鍚﹀垯鏃犳硶鐩磋繛銆?
-## 绗簩姝ワ細鍚姩 Android 鏈嶅姟绔?
-1. 鎵嬫満鎵撳紑 App
-2. 纭绔彛锛堥粯璁?`5050`锛?3. 鐐瑰嚮 `Start Server`
-4. 鐪嬪埌鐘舵€佸彉涓衡€滅洃鍚腑/宸茶繛鎺モ€濆嵆鏈嶅姟鍙敤
-
-## 绗笁姝ワ細杩炴帴 Windows 瀹㈡埛绔?
-Windows 绔湁 3 绉嶈繛鎺ユ柟寮忥細
-
-1. **涓€閿繛鎺ワ紙鎺ㄨ崘锛?*
-   - 鎵撳紑瀹㈡埛绔悗鐐瑰嚮 `涓€閿繛鎺
-   - 鑻ユ墜鏈烘湇鍔″凡鍚姩锛岄€氬父浼氳嚜鍔ㄨ繛鎺?
-2. **鎵爜杩炴帴**
-   - 鎵嬫満鐐?`鏄剧ず杩炴帴浜岀淮鐮乣
-   - Windows 鐐?`鎵爜杩炴帴`锛屾寜鎻愮ず閫夋嫨鎵爜鏂瑰紡
-
-3. **鎵嬪姩 IP:绔彛**
-   - Windows 杈撳叆鎵嬫満鏄剧ず鐨?`IP` 鍜岀鍙ｏ紙榛樿 `5050`锛?   - 鐐瑰嚮 `杩炴帴`
+- 手机（Android）作为服务端
+- 电脑（Windows）作为客户端
+- 免登录、同一局域网/热点内直连
+- 支持文件、文本、剪贴板传输
 
 ---
 
-## 4. 浼犺緭涓庤繘搴︽樉绀?
-## 鐢佃剳鍙戦€佸埌鎵嬫満
+## 中文说明（默认）
 
-1. Windows 鐐瑰嚮 `鍙戦€佹枃浠禶
-2. 閫夋嫨鏂囦欢鍚庡紑濮嬩紶杈?3. 鏃ュ織浼氳緭鍑鸿繘搴︼紝渚嬪锛?   - `鏂囦欢浼犺緭杩涘害 12.4% (820K/1.60G)`
+## 1) 功能
 
-## 鎵嬫満鍙戦€佸埌鐢佃剳
+- 文件双向传输（Android ↔ Windows）
+- 文本消息互发
+- 剪贴板发送
+- Android 显示连接二维码，Windows 扫码连接
+- Windows 一键连接 / 自动连接（同网段探测）
+- 大文件传输进度显示（发送端 + 接收端）
+- Android 日志一键清空
 
-1. Android 鐐瑰嚮 `鍙戦€佹枃浠剁粰 Windows`
-2. 閫夋嫨鏂囦欢鍚庡紑濮嬩紶杈?3. 鍙岀鏃ュ織閮戒細鐪嬪埌鎺ユ敹杩涘害
+## 2) 默认路径
 
-## 杩涘害鍗曚綅瑙勫垯锛堝綋鍓嶇増鏈級
+- Android 默认接收目录：`/storage/emulated/0/Download/`
+- Windows 默认接收目录：`C:\Users\<你的用户名>\Downloads`
 
-- 鍓嶉潰宸蹭紶杈撳ぇ灏忥細鎸夊綋鍓嶅凡浼犲ぇ灏忓姩鎬佸崟浣嶏紙B/K/M/G锛?- 鍚庨潰鎬诲ぇ灏忥細鎸夋€绘枃浠跺ぇ灏忓浐瀹氬崟浣嶏紙鎬?=1G 鐢?G锛屾€?=1M 鐢?M锛?
+## 3) 快速使用步骤
+
+### 步骤 A：先让手机和电脑在同一局域网
+
+可选任意一种：
+
+1. 电脑连接手机热点
+2. 手机和电脑连接同一个 Wi‑Fi 路由器
+
+### 步骤 B：启动 Android 服务端
+
+1. 打开手机 App
+2. 端口保持默认 `5050`（或自定义）
+3. 点击 `Start Server`
+4. 确认状态进入监听中
+
+### 步骤 C：Windows 连接手机
+
+可选三种方式：
+
+1. `一键连接`（推荐）
+2. `扫码连接`（先在手机点“显示连接二维码”）
+3. 手动输入 `IP + 端口` 后点击连接
+
 ---
 
-## 5. 鏈湴寮€鍙戣繍琛?
-## Android
+## 4) 传输进度显示规则
 
-1. Android Studio 鎵撳紑 `android-server/`
-2. 杩炴帴鎵嬫満骞惰繍琛岋紝鎴栫洿鎺ユ瀯寤?APK
+当前版本的进度格式是：
 
-鏈湴鍛戒护锛堝彲閫夛級锛?
+`xx.x% (已传输/总大小)`
+
+单位规则：
+
+- 前面的“已传输”单位：按当前已传大小动态变化（B → K → M → G）
+- 后面的“总大小”单位：按总文件大小固定（总>=1G 用 G；总>=1M 用 M；否则 K/B）
+
+例如总大小 1.60G 时：
+
+- 初期：`12.0% (820K/1.60G)`
+- 中期：`41.3% (661M/1.60G)`
+- 后期：`73.1% (1.17G/1.60G)`
+
+---
+
+## 5) Android 端按钮说明
+
+- `选择接收目录（可选）`：改接收目录
+- `打开下载文件夹`：打开系统下载目录
+- `显示连接二维码`：展示/隐藏二维码
+- `清空日志`：清空当前日志
+
+> 日志滚动优化：在日志区域内滑动只滚日志，日志区域外滑动滚动整页。
+
+## 6) Windows 端按钮说明
+
+- `连接`：按 IP+端口连接
+- `一键连接`：立即探测并连接
+- `自动连接`：后台定期探测并连接
+- `扫码连接`：摄像头扫码/屏幕框扫码
+- `发送文件`：后台线程发送，避免 UI 卡死
+- `选择目录` / `打开目录`：管理接收目录
+
+---
+
+## 7) 本地运行
+
+### Android
+
 ```powershell
 cd android-server
 ./gradlew.bat :app:assembleDebug --stacktrace
 ```
 
-杈撳嚭 APK锛?
+输出 APK：
+
 `android-server/app/build/outputs/apk/debug/app-debug.apk`
 
-## Windows
+### Windows
 
 ```powershell
 cd windows-client
@@ -102,32 +116,51 @@ python client.py
 
 ---
 
-## 6. GitHub Actions 鎵撳寘
+## 8) GitHub Actions 打包
 
-宸ヤ綔娴佹枃浠讹細`.github/workflows/build-hotspot-transfer.yml`
+工作流：`.github/workflows/build-hotspot-transfer.yml`
 
-瑙﹀彂鏂瑰紡锛?
-- Push 鍒?`main/master`
-- Pull Request
-- 鎵嬪姩 `workflow_dispatch`
+产物：
 
-浜х墿锛?
-- Android锛歚android-apk-debug`锛坄app-debug.apk`锛?- Windows锛歚windows-client-exe`锛坄HotspotTransferClient.exe`锛?
+- Android：`android-apk-debug`（`app-debug.apk`）
+- Windows：`windows-client-exe`（`HotspotTransferClient.exe`）
+
 ---
 
-## 7. 甯歌闂
+## 9) 常见问题
 
-## Q1锛氳繛涓嶄笂
+### 连不上
 
-- 纭鎵嬫満鏈嶅姟绔凡鍚姩锛堢洃鍚腑锛?- 纭涓ょ鍦ㄥ悓涓€灞€鍩熺綉
-- 鍏堢敤鎵爜鎴栨墜鍔?IP 娴嬭瘯
+- 确认手机端服务已启动
+- 确认两端在同一局域网
+- 先用扫码或手动 IP 验证
 
-## Q2锛氬ぇ鏂囦欢浼氫笉浼氬崱
+### 大文件传输看起来“没反应”
 
-- 宸蹭紭鍖栦负鍚庡彴鍙戦€侊紝UI 涓嶄細鍥犲ぇ鏂囦欢闀挎椂闂存棤鍝嶅簲
-- 寤鸿淇濇寔灞忓箷甯镐寒銆佺綉缁滅ǔ瀹氾紝閬垮厤绯荤粺鐪佺數涓柇
+- 现已改为后台发送，不会卡住主界面
+- 看日志里的传输进度即可确认仍在传输
 
-## Q3锛氭棩蹇楀お闀?
-- Android 绔彲鐐瑰嚮 `娓呯┖鏃ュ織`
+---
 
+## English (Brief)
+
+`Hotspot Transfer` is a LAN direct transfer tool between Android and Windows.
+
+- Android acts as server, Windows acts as client.
+- No login required, same hotspot/Wi‑Fi LAN required.
+- Supports file, text and clipboard transfer.
+- Supports QR connect, one-click connect, and manual IP:port connect.
+
+### Quick start
+
+1. Put Android and Windows in the same LAN (phone hotspot or same router).
+2. Start Android server on port `5050`.
+3. Connect from Windows by One-click / QR / IP:port.
+4. Transfer files both ways.
+
+### Progress display
+
+- Sent/received progress is shown in logs.
+- `done` size uses dynamic unit (B/K/M/G).
+- `total` size uses fixed unit based on total file size.
 
