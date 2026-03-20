@@ -309,88 +309,117 @@ class ClientApp:
 
         return qr_data
 
+
+
     def scan_qr_from_screen_box(self, timeout_seconds: int) -> str | None:
         if cv2 is None:
-            messagebox.showerror("缺少依赖", "未安装 opencv-python，无法显示框选窗口")
+            messagebox.showerror("Missing Dependency", "opencv-python is required for QR scanning")
             return None
         if zxingcpp is None:
-            messagebox.showerror("缺少依赖", "未安装 zxing-cpp，无法识别二维码")
+            messagebox.showerror("Missing Dependency", "zxing-cpp is required for QR decoding")
             return None
         if ImageGrab is None:
-            messagebox.showerror("缺少依赖", "未安装 Pillow，无法进行屏幕框选扫描")
+            messagebox.showerror("Missing Dependency", "Pillow is required for screen capture")
             return None
         if np is None:
-            messagebox.showerror("缺少依赖", "未安装 numpy，无法处理屏幕画面")
+            messagebox.showerror("Missing Dependency", "numpy is required for image processing")
             return None
+
+        transparent_color = "#ff00ff"
+        overlay_size = 300
+        border_width = 4
+        capture_inset = 10
+
+        overlay = tk.Toplevel(self.root_window)
+        overlay.title("QR Glass Scanner (Drag to QR, Esc to cancel)")
+        overlay.geometry(f"{overlay_size}x{overlay_size}+120+120")
+        overlay.configure(bg=transparent_color)
+        overlay.attributes("-topmost", True)
+        overlay.resizable(False, False)
+
+        try:
+            overlay.wm_attributes("-transparentcolor", transparent_color)
+        except tk.TclError:
+            overlay.destroy()
+            messagebox.showerror("Unsupported", "Transparent overlay is not supported on this system")
+            return None
+
+        canvas = tk.Canvas(
+            overlay,
+            bg=transparent_color,
+            highlightthickness=0,
+            bd=0,
+            width=overlay_size,
+            height=overlay_size,
+        )
+        canvas.pack(fill=tk.BOTH, expand=True)
+        canvas.create_rectangle(
+            border_width,
+            border_width,
+            overlay_size - border_width,
+            overlay_size - border_width,
+            outline="#00ff66",
+            width=border_width,
+        )
+
+        drag_state = {"x": 0, "y": 0}
+        is_cancelled = {"value": False}
+
+        def on_drag_start(event) -> None:
+            drag_state["x"] = event.x_root
+            drag_state["y"] = event.y_root
+
+        def on_drag_move(event) -> None:
+            delta_x = event.x_root - drag_state["x"]
+            delta_y = event.y_root - drag_state["y"]
+            new_x = overlay.winfo_x() + delta_x
+            new_y = overlay.winfo_y() + delta_y
+            overlay.geometry(f"{overlay_size}x{overlay_size}+{new_x}+{new_y}")
+            drag_state["x"] = event.x_root
+            drag_state["y"] = event.y_root
+
+        def on_cancel(*_) -> None:
+            is_cancelled["value"] = True
+
+        overlay.bind("<ButtonPress-1>", on_drag_start)
+        overlay.bind("<B1-Motion>", on_drag_move)
+        overlay.bind("<Escape>", on_cancel)
+        overlay.protocol("WM_DELETE_WINDOW", on_cancel)
 
         start = time.time()
         qr_data = None
-        window_name = "屏幕扫码（实时识别）- 将二维码放到屏幕中心，按 Q 取消"
 
-        screen_probe = ImageGrab.grab()
-        screen_width, screen_height = screen_probe.size
-        scan_box_size = max(220, min(360, int(min(screen_width, screen_height) * 0.24)))
-        center_x = screen_width // 2
-        center_y = screen_height // 2
-        left = max(0, center_x - scan_box_size // 2)
-        top = max(0, center_y - scan_box_size // 2)
-        right = min(screen_width, left + scan_box_size)
-        bottom = min(screen_height, top + scan_box_size)
-
-        guide_width = 360
-        guide_height = 250
-        guide_frame_base = np.zeros((guide_height, guide_width, 3), dtype=np.uint8)
-        preview_box_size = 170
-        box_left = (guide_width - preview_box_size) // 2
-        box_top = 46
-        box_right = box_left + preview_box_size
-        box_bottom = box_top + preview_box_size
-        cv2.putText(
-            guide_frame_base,
-            "Live screen scan",
-            (96, 28),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.7,
-            (0, 255, 0),
-            2,
-            cv2.LINE_AA,
-        )
-        cv2.putText(
-            guide_frame_base,
-            "Move QR to screen center",
-            (72, 236),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.52,
-            (190, 190, 190),
-            1,
-            cv2.LINE_AA,
-        )
-
-        cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
-        cv2.resizeWindow(window_name, guide_width, guide_height)
-        cv2.moveWindow(window_name, 40, 40)
         try:
-            cv2.setWindowProperty(window_name, cv2.WND_PROP_TOPMOST, 1)
-        except Exception:
-            pass
+            while time.time() - start < timeout_seconds and not is_cancelled["value"]:
+                try:
+                    overlay.update_idletasks()
+                    overlay.update()
+                except tk.TclError:
+                    break
 
-        while time.time() - start < timeout_seconds:
-            roi_image = ImageGrab.grab(bbox=(left, top, right, bottom))
-            roi = cv2.cvtColor(np.array(roi_image), cv2.COLOR_RGB2BGR)
-            decoded = self.decode_qr_text(roi)
-            if decoded:
-                qr_data = decoded
-                break
+                left = overlay.winfo_rootx() + capture_inset
+                top = overlay.winfo_rooty() + capture_inset
+                right = left + overlay_size - (capture_inset * 2)
+                bottom = top + overlay_size - (capture_inset * 2)
 
-            guide_frame = guide_frame_base.copy()
-            roi_preview = cv2.resize(roi, (preview_box_size, preview_box_size), interpolation=cv2.INTER_LINEAR)
-            guide_frame[box_top:box_bottom, box_left:box_right] = roi_preview
-            cv2.rectangle(guide_frame, (box_left, box_top), (box_right, box_bottom), (0, 255, 0), 2)
-            cv2.imshow(window_name, guide_frame)
-            if cv2.waitKey(30) & 0xFF in (ord("q"), ord("Q")):
-                break
+                if right <= left or bottom <= top:
+                    time.sleep(0.03)
+                    continue
 
-        cv2.destroyWindow(window_name)
+                roi_image = ImageGrab.grab(bbox=(left, top, right, bottom))
+                roi = cv2.cvtColor(np.array(roi_image), cv2.COLOR_RGB2BGR)
+                decoded = self.decode_qr_text(roi)
+                if decoded:
+                    qr_data = decoded
+                    break
+
+                time.sleep(0.03)
+        finally:
+            try:
+                overlay.destroy()
+            except Exception:
+                pass
+
         return qr_data
 
     def parse_qr_payload(self, qr_text: str) -> tuple[str, int] | None:
