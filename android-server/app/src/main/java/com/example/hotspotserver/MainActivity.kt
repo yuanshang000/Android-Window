@@ -713,11 +713,20 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val qrPayload = JSONObject()
+        val wifiSsid = binding.wifiSsidEditText.text?.toString()?.trim().orEmpty()
+        val wifiPassword = binding.wifiPasswordEditText.text?.toString()?.trim().orEmpty()
+
+        val qrJson = JSONObject()
             .put("type", "hotspot_transfer")
             .put("ip", ipAddress)
             .put("port", port)
-            .toString()
+        if (wifiSsid.isNotBlank()) {
+            qrJson.put("wifiSsid", wifiSsid)
+        }
+        if (wifiPassword.isNotBlank()) {
+            qrJson.put("wifiPassword", wifiPassword)
+        }
+        val qrPayload = qrJson.toString()
 
         try {
             val bitMatrix = MultiFormatWriter().encode(qrPayload, BarcodeFormat.QR_CODE, 720, 720)
@@ -731,7 +740,11 @@ class MainActivity : AppCompatActivity() {
             binding.connectionQrImageView.visibility = View.VISIBLE
             binding.showQrButton.text = "隐藏连接二维码"
             isQrVisible = true
-            appendLog("连接二维码已生成: $ipAddress:$port")
+            if (wifiSsid.isNotBlank()) {
+                appendLog("连接二维码已生成: $ipAddress:$port，包含 Wi-Fi: $wifiSsid")
+            } else {
+                appendLog("连接二维码已生成: $ipAddress:$port")
+            }
         } catch (error: Exception) {
             appendLog("二维码生成失败: ${error.message}")
         }

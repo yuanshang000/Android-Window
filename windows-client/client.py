@@ -3,6 +3,8 @@ import os
 import queue
 import socket
 import struct
+import subprocess
+import tempfile
 import threading
 import time
 import tkinter as tk
@@ -239,12 +241,23 @@ class ClientApp:
             messagebox.showerror("二维码无效", f"无法解析二维码内容:\n{qr_text}")
             return
 
-        ip_address, port_number = parsed
+        ip_address = parsed.get("ip", "")
+        port_number = int(parsed.get("port", 0))
+        wifi_ssid = parsed.get("wifi_ssid", "")
+        wifi_password = parsed.get("wifi_password", "")
         self.ip_entry.delete(0, tk.END)
         self.ip_entry.insert(0, ip_address)
         self.port_entry.delete(0, tk.END)
         self.port_entry.insert(0, str(port_number))
         self.log(f"扫码识别成功: {ip_address}:{port_number}")
+
+        if wifi_ssid:
+            self.log(f"二维码包含 Wi-Fi 信息，尝试自动连接: {wifi_ssid}")
+            connected = self.connect_wifi_by_profile(wifi_ssid, wifi_password)
+            if connected:
+                self.log(f"已触发 Wi-Fi 连接: {wifi_ssid}")
+            else:
+                self.log(f"自动连接 Wi-Fi 失败，请手动连接: {wifi_ssid}")
 
         if not self.is_connected:
             self.connect_to_server()
@@ -422,7 +435,7 @@ class ClientApp:
 
         return qr_data
 
-    def parse_qr_payload(self, qr_text: str) -> tuple[str, int] | None:
+    def parse_qr_payload(self, qr_text: str) -> dict | None:
         text = qr_text.strip()
 
         try:
@@ -430,7 +443,12 @@ class ClientApp:
             ip_address = str(payload.get("ip", "")).strip()
             port_number = int(payload.get("port", 0))
             if ip_address and 1 <= port_number <= 65535:
-                return ip_address, port_number
+                return {
+                    "ip": ip_address,
+                    "port": port_number,
+                    "wifi_ssid": str(payload.get("wifiSsid", "")).strip(),
+                    "wifi_password": str(payload.get("wifiPassword", "")).strip(),
+                }
         except Exception:
             pass
 
@@ -441,7 +459,12 @@ class ClientApp:
             port_text = (query.get("port") or [""])[0].strip()
             port_number = int(port_text)
             if ip_address and 1 <= port_number <= 65535:
-                return ip_address, port_number
+                return {
+                    "ip": ip_address,
+                    "port": port_number,
+                    "wifi_ssid": (query.get("ssid") or [""])[0].strip(),
+                    "wifi_password": (query.get("pwd") or [""])[0].strip(),
+                }
         except Exception:
             pass
 
@@ -450,11 +473,86 @@ class ClientApp:
                 ip_part, port_part = text.rsplit(":", 1)
                 port_number = int(port_part)
                 if ip_part and 1 <= port_number <= 65535:
-                    return ip_part.strip(), port_number
+                    return {
+                        "ip": ip_part.strip(),
+                        "port": port_number,
+                        "wifi_ssid": "",
+                        "wifi_password": "",
+                    }
             except Exception:
                 pass
 
         return None
+
+    def connect_wifi_by_profile(self, ssid: str, password: str) -> bool:
+        safe_ssid = ssid.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        safe_password = password.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+        profile_xml = f"""<?xml version=\"1.0\"?>
+<WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\">
+    <name>{safe_ssid}</name>
+    <SSIDConfig>
+        <SSID>
+            <name>{safe_ssid}</name>
+        </SSID>
+    </SSIDConfig>
+    <connectionType>ESS</connectionType>
+    <connectionMode>auto</connectionMode>
+    <MSM>
+        <security>
+            <authEncryption>
+                <authentication>WPA2PSK</authentication>
+                <encryption>AES</encryption>
+                <useOneX>false</useOneX>
+            </authEncryption>
+            <sharedKey>
+                <keyType>passPhrase</keyType>
+                <protected>false</protected>
+                <keyMaterial>{safe_password}</keyMaterial>
+            </sharedKey>
+        </security>
+    </MSM>
+</WLANProfile>
+"""
+
+        profile_file = None
+        try:
+            with tempfile.NamedTemporaryFile("w", suffix=".xml", delete=False, encoding="utf-8") as handle:
+                handle.write(profile_xml)
+                profile_file = handle.name
+
+            add_result = self.run_netsh(["wlan", "add", "profile", f"filename={profile_file}"])
+            if add_result.returncode != 0:
+                self.log(f"添加 Wi-Fi 配置失败: {add_result.stdout or add_result.stderr}")
+                return False
+
+            connect_result = self.run_netsh(["wlan", "connect", f"name={ssid}", f"ssid={ssid}"])
+            if connect_result.returncode != 0:
+                self.log(f"触发 Wi-Fi 连接失败: {connect_result.stdout or connect_result.stderr}")
+                return False
+
+            time.sleep(3)
+            return True
+        except Exception as connect_error:
+            self.log(f"自动连接 Wi-Fi 异常: {connect_error}")
+            return False
+        finally:
+            if profile_file and os.path.exists(profile_file):
+                try:
+                    os.remove(profile_file)
+                except OSError:
+                    pass
+
+    def run_netsh(self, arguments: list[str]) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["netsh", *arguments],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="ignore",
+            shell=False,
+            timeout=12,
+        )
 
     def log(self, message: str) -> None:
         timestamp = time.strftime("%H:%M:%S")
@@ -513,8 +611,9 @@ class ClientApp:
                     "连接超时。\n\n"
                     "请优先使用手机 App 显示的热点局域网 IP（通常是 192.168.x.x），\n"
                     "不要用蜂窝网 IP。\n\n"
-                    "注意：仅输入 IP:端口 不能让电脑自动加入热点。\n"
-                    "请先在 Windows 系统里手动连上手机热点。\n\n"
+                    "注意：仅输入 IP:端口 无法自动知道要连接哪个 Wi-Fi。\n"
+                    "建议用扫码连接（二维码里可包含 Wi-Fi 名称和密码）\n"
+                    "或先在 Windows 里手动连上热点。\n\n"
                     "请确认：\n"
                     "1) 电脑已连接手机热点\n"
                     "2) 手机端状态是监听中\n"
