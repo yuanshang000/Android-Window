@@ -75,11 +75,24 @@ class IncomingFileState:
         self.transfer_id = transfer_id
         self.output_path = output_path
         self.received_size = 0
+        if file_size > 0:
+            self.progress_log_interval = max(file_size // 50, 8 * 1024 * 1024)
+        else:
+            self.progress_log_interval = 8 * 1024 * 1024
+        self.next_progress_log = self.progress_log_interval
         self.file_handle = open(output_path, "wb")
 
     def append_bytes(self, payload: bytes) -> None:
         self.file_handle.write(payload)
         self.received_size += len(payload)
+
+    def should_log_progress(self) -> bool:
+        if self.file_size > 0 and self.received_size >= self.file_size:
+            return True
+        return self.received_size >= self.next_progress_log
+
+    def mark_progress_logged(self) -> None:
+        self.next_progress_log = self.received_size + self.progress_log_interval
 
     def close(self) -> None:
         self.file_handle.close()
@@ -101,6 +114,7 @@ class ClientApp:
         self.auto_connect_lock = threading.Lock()
         self.last_discovered_endpoint: tuple[str, int] | None = None
         self.manual_search_until_connected = False
+        self.file_send_in_progress = False
         self.discovery_targets_cache: list[str] = ["255.255.255.255"]
         self.discovery_targets_cache_until = 0.0
         self.discovery_targets_cache_ttl_seconds = 20.0
@@ -807,9 +821,17 @@ class ClientApp:
         self.disconnect_button.config(state=tk.NORMAL if connected else tk.DISABLED)
 
         send_state = tk.NORMAL if connected else tk.DISABLED
-        self.send_file_button.config(state=send_state)
+        self.send_file_button.config(state=tk.DISABLED if self.file_send_in_progress else send_state)
         self.send_clipboard_button.config(state=send_state)
         self.send_message_button.config(state=send_state)
+
+    def set_file_send_state(self, in_progress: bool) -> None:
+        self.file_send_in_progress = in_progress
+        if in_progress:
+            self.send_file_button.config(state=tk.DISABLED)
+            return
+
+        self.send_file_button.config(state=tk.NORMAL if self.is_connected else tk.DISABLED)
 
     def connect_to_server(self) -> None:
         if self.is_connected:
@@ -907,7 +929,7 @@ class ClientApp:
         self.send_json({"type": "clipboard", "text": clipboard_text, "from": "windows"})
         self.log("已发送剪贴板内容")
 
-    def send_file(self) -> None:
+    def _legacy_send_file(self) -> None:
         file_path = filedialog.askopenfilename()
         if not file_path:
             return
@@ -942,6 +964,161 @@ class ClientApp:
             self.log(f"文件发送完成: {path_obj.name} ({file_size} bytes)")
         except Exception as send_error:
             self.log(f"文件发送失败: {send_error}")
+
+    def send_file(self) -> None:
+        if self.file_send_in_progress:
+            self.log("当前有文件正在发送，请稍候")
+            return
+
+        file_path = filedialog.askopenfilename()
+        if not file_path:
+            return
+
+        if not self.frame_socket:
+            messagebox.showerror("错误", "未连接")
+            return
+
+        path_obj = Path(file_path)
+        self.set_file_send_state(True)
+        threading.Thread(target=self.send_file_worker, args=(path_obj,), daemon=True).start()
+
+    def _legacy_send_file_worker(self, path_obj: Path) -> None:
+        try:
+            file_size = path_obj.stat().st_size
+            transfer_id = f"win-{int(time.time() * 1000)}"
+
+            frame_socket = self.frame_socket
+            if not frame_socket:
+                self.log("未连接，无法发送文件")
+                return
+
+            meta_payload = json.dumps(
+                {
+                    "type": "file_meta",
+                    "transferId": transfer_id,
+                    "name": path_obj.name,
+                    "size": file_size,
+                    "from": "windows",
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
+            frame_socket.send_frame(FRAME_JSON, meta_payload)
+
+            sent_bytes = 0
+            log_step = 64 * 1024 * 1024
+            next_log_threshold = log_step
+
+            with open(path_obj, "rb") as file_handle:
+                while True:
+                    chunk = file_handle.read(256 * 1024)
+                    if not chunk:
+                        break
+                    frame_socket.send_frame(FRAME_FILE_BYTES, chunk)
+                    sent_bytes += len(chunk)
+
+                    if sent_bytes >= next_log_threshold or sent_bytes == file_size:
+                        progress = (sent_bytes / file_size * 100.0) if file_size > 0 else 100.0
+                        self.log(f"发送中: {path_obj.name} {progress:.1f}% ({sent_bytes}/{file_size})")
+                        next_log_threshold += log_step
+
+            done_payload = json.dumps(
+                {"type": "file_done", "transferId": transfer_id, "from": "windows"},
+                ensure_ascii=False,
+            ).encode("utf-8")
+            frame_socket.send_frame(FRAME_JSON, done_payload)
+            self.log(f"文件发送完成: {path_obj.name} ({file_size} bytes)")
+        except Exception as send_error:
+            self.log(f"文件发送失败: {send_error}")
+        finally:
+            self.root_window.after(0, lambda: self.set_file_send_state(False))
+
+    def send_file_worker(self, path_obj: Path) -> None:
+        try:
+            file_size = path_obj.stat().st_size
+            transfer_id = f"win-{int(time.time() * 1000)}"
+
+            frame_socket = self.frame_socket
+            if not frame_socket:
+                self.log("未连接，无法发送文件")
+                return
+
+            meta_payload = json.dumps(
+                {
+                    "type": "file_meta",
+                    "transferId": transfer_id,
+                    "name": path_obj.name,
+                    "size": file_size,
+                    "from": "windows",
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
+            frame_socket.send_frame(FRAME_JSON, meta_payload)
+
+            sent_bytes = 0
+            log_step = 64 * 1024 * 1024
+            next_log_threshold = log_step
+
+            with open(path_obj, "rb") as file_handle:
+                while True:
+                    chunk = file_handle.read(256 * 1024)
+                    if not chunk:
+                        break
+                    frame_socket.send_frame(FRAME_FILE_BYTES, chunk)
+                    sent_bytes += len(chunk)
+
+                    if sent_bytes >= next_log_threshold or sent_bytes == file_size:
+                        progress = (sent_bytes / file_size * 100.0) if file_size > 0 else 100.0
+                        sent_text, total_text = self.format_progress_pair(sent_bytes, file_size)
+                        self.log(f"文件传输进度 {progress:.1f}% ({sent_text}/{total_text})")
+                        next_log_threshold += log_step
+
+            done_payload = json.dumps(
+                {"type": "file_done", "transferId": transfer_id, "from": "windows"},
+                ensure_ascii=False,
+            ).encode("utf-8")
+            frame_socket.send_frame(FRAME_JSON, done_payload)
+            self.log(f"文件发送完成: {path_obj.name} ({self.format_size(file_size)})")
+        except Exception as send_error:
+            self.log(f"文件发送失败: {send_error}")
+        finally:
+            self.root_window.after(0, lambda: self.set_file_send_state(False))
+
+    @staticmethod
+    def format_size(size_bytes: int) -> str:
+        value = float(max(size_bytes, 0))
+        units = ["B", "K", "M", "G", "T"]
+        unit_index = 0
+
+        while value >= 1024 and unit_index < len(units) - 1:
+            value /= 1024
+            unit_index += 1
+
+        if units[unit_index] in {"G", "T"}:
+            return f"{value:.1f}{units[unit_index]}"
+        if units[unit_index] in {"M", "K"}:
+            return f"{value:.0f}{units[unit_index]}"
+        return f"{int(value)}B"
+
+    @staticmethod
+    def format_progress_pair(done_bytes: int, total_bytes: int) -> tuple[str, str]:
+        total = max(total_bytes, 0)
+        done = min(max(done_bytes, 0), total) if total > 0 else max(done_bytes, 0)
+
+        done_text = ClientApp.format_size(done)
+
+        if total >= 1024 * 1024 * 1024:
+            divisor = float(1024 * 1024 * 1024)
+            total_text = f"{total / divisor:.2f}G"
+        elif total >= 1024 * 1024:
+            divisor = float(1024 * 1024)
+            total_text = f"{total / divisor:.1f}M"
+        elif total >= 1024:
+            divisor = float(1024)
+            total_text = f"{total / divisor:.0f}K"
+        else:
+            total_text = f"{total}B"
+
+        return done_text, total_text
 
     def handle_json_message(self, payload_bytes: bytes) -> None:
         try:
@@ -997,6 +1174,78 @@ class ClientApp:
             self.log("收到文件分片但没有 file_meta")
             return
         self.incoming_file_state.append_bytes(payload_bytes)
+
+    def handle_json_message(self, payload_bytes: bytes) -> None:
+        try:
+            payload = json.loads(payload_bytes.decode("utf-8"))
+        except Exception as decode_error:
+            self.log(f"JSON 解析失败: {decode_error}")
+            return
+
+        message_type = payload.get("type", "")
+        if message_type == "hello":
+            self.log(f"对端握手: {payload}")
+            return
+
+        if message_type == "text":
+            self.log(f"手机: {payload.get('text', '')}")
+            return
+
+        if message_type == "clipboard":
+            text_content = payload.get("text", "")
+            self.log(f"手机剪贴板: {text_content}")
+            self.root_window.clipboard_clear()
+            self.root_window.clipboard_append(text_content)
+            return
+
+        if message_type == "file_meta":
+            file_name = payload.get("name", "unknown.bin")
+            file_size = int(payload.get("size", 0))
+            transfer_id = payload.get("transferId", f"remote-{int(time.time())}")
+
+            output_path = self.make_unique_path(self.received_folder / file_name)
+            self.incoming_file_state = IncomingFileState(file_name, file_size, transfer_id, output_path)
+            self.log(f"开始接收文件: {file_name} ({self.format_size(file_size)})")
+            self.log(f"保存到: {output_path}")
+            return
+
+        if message_type == "file_done":
+            transfer_id = payload.get("transferId", "")
+            if self.incoming_file_state and self.incoming_file_state.transfer_id == transfer_id:
+                self.incoming_file_state.close()
+                received_text, total_text = self.format_progress_pair(
+                    self.incoming_file_state.received_size,
+                    self.incoming_file_state.file_size,
+                )
+                self.log(
+                    f"文件接收完成: {self.incoming_file_state.output_path.name} "
+                    f"({received_text}/{total_text})"
+                )
+                self.log(f"接收文件路径: {self.incoming_file_state.output_path}")
+                self.incoming_file_state = None
+            return
+
+        if message_type == "error":
+            self.log(f"对端错误: {payload.get('message', '')}")
+
+    def handle_file_bytes(self, payload_bytes: bytes) -> None:
+        if not self.incoming_file_state:
+            self.log("收到文件分片但没有 file_meta")
+            return
+
+        self.incoming_file_state.append_bytes(payload_bytes)
+        if self.incoming_file_state.should_log_progress():
+            progress = (
+                self.incoming_file_state.received_size / self.incoming_file_state.file_size * 100.0
+                if self.incoming_file_state.file_size > 0
+                else 100.0
+            )
+            received_text, total_text = self.format_progress_pair(
+                self.incoming_file_state.received_size,
+                self.incoming_file_state.file_size,
+            )
+            self.log(f"接收进度 {progress:.1f}% ({received_text}/{total_text})")
+            self.incoming_file_state.mark_progress_logged()
 
     def receive_loop(self) -> None:
         try:

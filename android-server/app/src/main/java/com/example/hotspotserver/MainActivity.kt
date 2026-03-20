@@ -130,6 +130,9 @@ class MainActivity : AppCompatActivity() {
         binding.showQrButton.setOnClickListener {
             showConnectionQr()
         }
+        binding.clearLogButton.setOnClickListener {
+            clearLog()
+        }
 
         updateNetworkInfo()
         updateReceiveFolderInfo()
@@ -345,7 +348,7 @@ class MainActivity : AppCompatActivity() {
                 )
 
                 withContext(Dispatchers.Main) {
-                    appendLog("开始接收文件: $fileName ($fileSize bytes)")
+                    appendLog("开始接收文件: $fileName (${formatSize(fileSize)})")
                     appendLog("保存到: ${destination.displayPath}")
                 }
             }
@@ -357,7 +360,8 @@ class MainActivity : AppCompatActivity() {
                     state.close()
                     incomingFileState = null
                     withContext(Dispatchers.Main) {
-                        appendLog("文件接收完成: ${state.outputDisplayName} (${state.receivedSize} bytes)")
+                        val (receivedText, totalText) = formatProgressPair(state.receivedSize, state.expectedSize)
+                        appendLog("文件接收完成: ${state.outputDisplayName} ($receivedText/$totalText)")
                         appendLog("接收文件路径: ${state.outputDisplayPath}")
                     }
                 }
@@ -378,6 +382,18 @@ class MainActivity : AppCompatActivity() {
             return
         }
         state.append(payload)
+        if (state.shouldLogProgress()) {
+            withContext(Dispatchers.Main) {
+                val progress = if (state.expectedSize > 0) {
+                    state.receivedSize * 100.0 / state.expectedSize.toDouble()
+                } else {
+                    100.0
+                }
+                val (receivedText, totalText) = formatProgressPair(state.receivedSize, state.expectedSize)
+                appendLog("接收进度 ${"%.1f".format(Locale.getDefault(), progress)}% ($receivedText/$totalText)")
+            }
+            state.markProgressLogged()
+        }
     }
 
     private fun sendTextMessage() {
@@ -1098,6 +1114,48 @@ class MainActivity : AppCompatActivity() {
     private fun appendLog(message: String) {
         val timestamp = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
         binding.logTextView.append("[$timestamp] $message\n")
+        binding.logScrollView.post {
+            binding.logScrollView.fullScroll(View.FOCUS_DOWN)
+        }
+    }
+
+    private fun clearLog() {
+        binding.logTextView.text = ""
+    }
+
+    private fun formatSize(sizeBytes: Long): String {
+        val value = sizeBytes.coerceAtLeast(0L).toDouble()
+        return when {
+            value >= 1024.0 * 1024.0 * 1024.0 -> "${"%.2f".format(Locale.getDefault(), value / (1024.0 * 1024.0 * 1024.0))}G"
+            value >= 1024.0 * 1024.0 -> "${"%.1f".format(Locale.getDefault(), value / (1024.0 * 1024.0))}M"
+            value >= 1024.0 -> "${"%.0f".format(Locale.getDefault(), value / 1024.0)}K"
+            else -> "${value.toLong()}B"
+        }
+    }
+
+    private fun formatProgressPair(doneBytes: Long, totalBytes: Long): Pair<String, String> {
+        val total = totalBytes.coerceAtLeast(0L)
+        val done = if (total > 0) doneBytes.coerceIn(0L, total) else doneBytes.coerceAtLeast(0L)
+        val doneText = formatSize(done)
+        val totalText = when {
+            total >= 1024L * 1024L * 1024L -> {
+                val divisor = 1024.0 * 1024.0 * 1024.0
+                "${"%.2f".format(Locale.getDefault(), total / divisor)}G"
+            }
+
+            total >= 1024L * 1024L -> {
+                val divisor = 1024.0 * 1024.0
+                "${"%.1f".format(Locale.getDefault(), total / divisor)}M"
+            }
+
+            total >= 1024L -> {
+                val divisor = 1024.0
+                "${"%.0f".format(Locale.getDefault(), total / divisor)}K"
+            }
+
+            else -> "${total}B"
+        }
+        return Pair(doneText, totalText)
     }
 }
 
@@ -1177,10 +1235,27 @@ class IncomingFileState(
 ) {
     var receivedSize: Long = 0L
         private set
+    private val progressLogInterval: Long = if (expectedSize > 0) {
+        maxOf(expectedSize / 50L, 8L * 1024L * 1024L)
+    } else {
+        8L * 1024L * 1024L
+    }
+    private var nextProgressLog: Long = progressLogInterval
 
     fun append(payload: ByteArray) {
         outputStream.write(payload)
         receivedSize += payload.size.toLong()
+    }
+
+    fun shouldLogProgress(): Boolean {
+        if (expectedSize > 0 && receivedSize >= expectedSize) {
+            return true
+        }
+        return receivedSize >= nextProgressLog
+    }
+
+    fun markProgressLogged() {
+        nextProgressLog = receivedSize + progressLogInterval
     }
 
     fun close() {
