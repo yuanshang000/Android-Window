@@ -38,6 +38,9 @@ FRAME_FILE_BYTES = 2
 DISCOVERY_PORT = 5051
 DISCOVERY_REQUEST_TYPE = "discover_hotspot_transfer"
 DISCOVERY_RESPONSE_TYPE = "discover_hotspot_transfer_response"
+DISCOVERY_BROADCAST_INTERVAL_SECONDS = 1.0
+SERVER_ROLE = "windows_server"
+CLIENT_ROLE = "windows_client"
 
 
 class FrameSocket:
@@ -119,6 +122,16 @@ class ClientApp:
         self.discovery_targets_cache_until = 0.0
         self.discovery_targets_cache_ttl_seconds = 20.0
 
+        self.is_server_running = False
+        self.server_socket: socket.socket | None = None
+        self.server_thread: threading.Thread | None = None
+        self.server_accept_stop = threading.Event()
+        self.discovery_responder_thread: threading.Thread | None = None
+        self.discovery_responder_stop = threading.Event()
+        self.discovery_broadcaster_thread: threading.Thread | None = None
+        self.discovery_broadcaster_stop = threading.Event()
+        self.server_listening_port = 0
+
         self.log_queue: queue.Queue[str] = queue.Queue()
 
         self.config_dir = Path(os.getenv("APPDATA", str(Path.home()))) / "HotspotTransferClient"
@@ -127,6 +140,9 @@ class ClientApp:
 
         self.auto_connect_enabled = self.load_auto_connect_enabled()
         self.auto_connect_var = tk.BooleanVar(value=self.auto_connect_enabled)
+
+        self.app_mode = self.load_app_mode()
+        self.app_mode_var = tk.StringVar(value=self.app_mode)
 
         self.receive_folder_var = tk.StringVar()
         self.received_folder = self.load_receive_folder()
@@ -170,6 +186,16 @@ class ClientApp:
         content["auto_connect_enabled"] = bool(self.auto_connect_enabled)
         self.write_config(content)
 
+    def load_app_mode(self) -> str:
+        content = self.read_config()
+        mode = str(content.get("app_mode", "client")).strip().lower()
+        return mode if mode in ("client", "server") else "client"
+
+    def save_app_mode(self) -> None:
+        content = self.read_config()
+        content["app_mode"] = self.app_mode
+        self.write_config(content)
+
     def read_config(self) -> dict:
         if not self.config_path.exists():
             return {}
@@ -185,47 +211,102 @@ class ClientApp:
         self.config_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def build_ui(self) -> None:
-        connection_frame = tk.Frame(self.root_window)
-        connection_frame.pack(fill=tk.X, padx=12, pady=10)
+        mode_frame = tk.Frame(self.root_window)
+        mode_frame.pack(fill=tk.X, padx=12, pady=(10, 4))
 
-        tk.Label(connection_frame, text="IP").pack(side=tk.LEFT)
-        self.ip_entry = tk.Entry(connection_frame, width=18)
+        tk.Label(mode_frame, text="模式").pack(side=tk.LEFT)
+        tk.Radiobutton(
+            mode_frame,
+            text="客户端（连接对方）",
+            variable=self.app_mode_var,
+            value="client",
+            command=self.on_mode_change,
+        ).pack(side=tk.LEFT, padx=(8, 4))
+        tk.Radiobutton(
+            mode_frame,
+            text="服务端（被对方连接）",
+            variable=self.app_mode_var,
+            value="server",
+            command=self.on_mode_change,
+        ).pack(side=tk.LEFT, padx=(4, 0))
+
+        self.client_panel = tk.Frame(self.root_window)
+        self.client_panel.pack(fill=tk.X, padx=12, pady=4)
+
+        tk.Label(self.client_panel, text="IP").pack(side=tk.LEFT)
+        self.ip_entry = tk.Entry(self.client_panel, width=18)
         self.ip_entry.insert(0, "192.168.43.1")
         self.ip_entry.pack(side=tk.LEFT, padx=(6, 10))
 
-        tk.Label(connection_frame, text="端口").pack(side=tk.LEFT)
-        self.port_entry = tk.Entry(connection_frame, width=8)
+        tk.Label(self.client_panel, text="端口").pack(side=tk.LEFT)
+        self.port_entry = tk.Entry(self.client_panel, width=8)
         self.port_entry.insert(0, "5050")
         self.port_entry.pack(side=tk.LEFT, padx=(6, 10))
 
-        self.connect_button = tk.Button(connection_frame, text="连接", command=self.connect_to_server)
+        self.connect_button = tk.Button(self.client_panel, text="连接", command=self.connect_to_server)
         self.connect_button.pack(side=tk.LEFT, padx=(0, 8))
 
-        self.one_click_connect_button = tk.Button(connection_frame, text="一键连接", command=self.one_click_connect)
+        self.one_click_connect_button = tk.Button(self.client_panel, text="一键连接", command=self.one_click_connect)
         self.one_click_connect_button.pack(side=tk.LEFT, padx=(0, 8))
 
         self.auto_connect_checkbutton = tk.Checkbutton(
-            connection_frame,
+            self.client_panel,
             text="自动连接",
             variable=self.auto_connect_var,
             command=self.on_auto_connect_toggle,
         )
         self.auto_connect_checkbutton.pack(side=tk.LEFT, padx=(0, 8))
 
-        self.disconnect_button = tk.Button(connection_frame, text="断开", command=self.disconnect, state=tk.DISABLED)
+        self.disconnect_button = tk.Button(self.client_panel, text="断开", command=self.disconnect, state=tk.DISABLED)
         self.disconnect_button.pack(side=tk.LEFT)
 
-        self.scan_qr_button = tk.Button(connection_frame, text="扫码连接", command=self.scan_qr_connect)
+        self.scan_qr_button = tk.Button(self.client_panel, text="扫码连接", command=self.scan_qr_connect)
         self.scan_qr_button.pack(side=tk.LEFT, padx=(8, 0))
 
-        action_frame = tk.Frame(self.root_window)
-        action_frame.pack(fill=tk.X, padx=12, pady=6)
+        self.server_panel = tk.Frame(self.root_window)
 
-        self.send_file_button = tk.Button(action_frame, text="发送文件", command=self.send_file, state=tk.DISABLED)
+        tk.Label(self.server_panel, text="监听端口").pack(side=tk.LEFT)
+        self.server_port_entry = tk.Entry(self.server_panel, width=8)
+        self.server_port_entry.insert(0, "5050")
+        self.server_port_entry.pack(side=tk.LEFT, padx=(6, 10))
+
+        self.start_server_button = tk.Button(self.server_panel, text="启动服务", command=self.start_server)
+        self.start_server_button.pack(side=tk.LEFT, padx=(0, 8))
+
+        self.stop_server_button = tk.Button(
+            self.server_panel,
+            text="停止服务",
+            command=self.stop_server,
+            state=tk.DISABLED,
+        )
+        self.stop_server_button.pack(side=tk.LEFT, padx=(0, 8))
+
+        tk.Label(self.server_panel, text="本机IP:").pack(side=tk.LEFT, padx=(8, 4))
+        self.local_ip_label = tk.Label(self.server_panel, text="未获取", fg="#555555")
+        self.local_ip_label.pack(side=tk.LEFT, padx=(0, 12))
+
+        tk.Label(self.server_panel, text="状态:").pack(side=tk.LEFT, padx=(8, 4))
+        self.server_status_label = tk.Label(self.server_panel, text="未启动", fg="#555555")
+        self.server_status_label.pack(side=tk.LEFT)
+
+        self.server_disconnect_button = tk.Button(
+            self.server_panel,
+            text="断开对端",
+            command=self.disconnect,
+            state=tk.DISABLED,
+        )
+        self.server_disconnect_button.pack(side=tk.LEFT, padx=(12, 0))
+
+        self.action_frame = tk.Frame(self.root_window)
+        self.action_frame.pack(fill=tk.X, padx=12, pady=6)
+
+        self.apply_mode_ui()
+
+        self.send_file_button = tk.Button(self.action_frame, text="发送文件", command=self.send_file, state=tk.DISABLED)
         self.send_file_button.pack(side=tk.LEFT)
 
         self.send_clipboard_button = tk.Button(
-            action_frame,
+            self.action_frame,
             text="发送剪贴板",
             command=self.send_clipboard,
             state=tk.DISABLED,
@@ -259,6 +340,236 @@ class ClientApp:
 
         self.log_area = scrolledtext.ScrolledText(log_frame, wrap=tk.WORD)
         self.log_area.pack(fill=tk.BOTH, expand=True)
+
+    def on_mode_change(self) -> None:
+        new_mode = self.app_mode_var.get()
+        if new_mode not in ("client", "server"):
+            return
+        if new_mode == self.app_mode:
+            return
+        if self.is_connected:
+            self.disconnect()
+        if new_mode == "server" and self.is_server_running:
+            self.stop_server()
+        self.app_mode = new_mode
+        self.save_app_mode()
+        self.apply_mode_ui()
+        self.log(f"已切换到{'客户端' if new_mode == 'client' else '服务端'}模式")
+
+    def apply_mode_ui(self) -> None:
+        if self.app_mode == "server":
+            self.client_panel.pack_forget()
+            self.server_panel.pack(fill=tk.X, padx=12, pady=4, before=self.action_frame)
+            self.local_ip_label.config(text=self.format_local_ip_text())
+        else:
+            self.server_panel.pack_forget()
+            self.client_panel.pack(fill=tk.X, padx=12, pady=4, before=self.action_frame)
+
+    def format_local_ip_text(self) -> str:
+        addresses = self.get_local_ip_addresses()
+        return ", ".join(addresses) if addresses else "未获取"
+
+    def get_local_ip_addresses(self) -> list[str]:
+        addresses: list[str] = []
+        try:
+            creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            result = subprocess.run(
+                ["ipconfig"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="ignore",
+                shell=False,
+                timeout=4,
+                creationflags=creation_flags,
+            )
+            for raw_line in result.stdout.splitlines():
+                line = raw_line.strip()
+                lower = line.lower()
+                if ("ipv4" in lower or "ip address" in lower or "ipv4 地址" in line) and re.findall(
+                    r"\b(?:\d{1,3}\.){3}\d{1,3}\b", line
+                ):
+                    for candidate in re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", line):
+                        if (
+                            self.is_ipv4_address(candidate)
+                            and not candidate.startswith("127.")
+                            and not candidate.startswith("169.254.")
+                        ):
+                            addresses.append(candidate)
+        except Exception:
+            pass
+        if not addresses:
+            try:
+                probe_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                probe_socket.connect(("8.8.8.8", 80))
+                addresses.append(probe_socket.getsockname()[0])
+                probe_socket.close()
+            except OSError:
+                pass
+        return addresses
+
+    def choose_announce_ip(self, local_ips: list[str], remote_ip: str) -> str:
+        if not local_ips:
+            return remote_ip or ""
+        remote_prefix = remote_ip.split(".")[:3] if remote_ip else []
+        for ip in local_ips:
+            if remote_prefix and ip.split(".")[:3] == remote_prefix:
+                return ip
+        return local_ips[0]
+
+    def start_server(self) -> None:
+        if self.is_server_running:
+            self.log("服务已在运行")
+            return
+
+        port_text = self.server_port_entry.get().strip()
+        try:
+            port_number = int(port_text)
+        except ValueError:
+            messagebox.showerror("错误", "端口必须是数字")
+            return
+        if not 1 <= port_number <= 65535:
+            messagebox.showerror("错误", "端口范围 1-65535")
+            return
+
+        try:
+            server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server_socket.bind(("", port_number))
+            server_socket.listen(1)
+            server_socket.settimeout(0.5)
+        except OSError as bind_error:
+            messagebox.showerror("启动失败", f"无法监听端口 {port_number}:\n{bind_error}")
+            return
+
+        self.server_socket = server_socket
+        self.server_listening_port = port_number
+        self.is_server_running = True
+        self.server_accept_stop.clear()
+        self.discovery_responder_stop.clear()
+        self.discovery_broadcaster_stop.clear()
+
+        self.server_thread = threading.Thread(target=self.server_accept_loop, daemon=True)
+        self.server_thread.start()
+        self.discovery_responder_thread = threading.Thread(
+            target=self.discovery_responder_loop, args=(port_number,), daemon=True
+        )
+        self.discovery_responder_thread.start()
+        self.discovery_broadcaster_thread = threading.Thread(
+            target=self.discovery_broadcaster_loop, args=(port_number,), daemon=True
+        )
+        self.discovery_broadcaster_thread.start()
+
+        self.start_server_button.config(state=tk.DISABLED)
+        self.stop_server_button.config(state=tk.NORMAL)
+        self.server_status_label.config(text=f"监听中 :{port_number}", fg="#1a7f37")
+        self.local_ip_label.config(text=self.format_local_ip_text())
+        self.log(f"服务已启动，监听端口 {port_number}")
+        self.log(f"本机IP: {self.format_local_ip_text()}（让对方连接此 IP:{port_number}）")
+
+    def stop_server(self) -> None:
+        if not self.is_server_running:
+            return
+        self.is_server_running = False
+        self.server_accept_stop.set()
+        self.discovery_responder_stop.set()
+        self.discovery_broadcaster_stop.set()
+        if self.server_socket:
+            try:
+                self.server_socket.close()
+            except OSError:
+                pass
+            self.server_socket = None
+        if self.is_connected:
+            self.disconnect()
+        self.start_server_button.config(state=tk.NORMAL)
+        self.stop_server_button.config(state=tk.DISABLED)
+        self.server_status_label.config(text="未启动", fg="#555555")
+        self.log("服务已停止")
+
+    def server_accept_loop(self) -> None:
+        while not self.server_accept_stop.is_set():
+            try:
+                accepted_socket, client_address = self.server_socket.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            accepted_socket.settimeout(None)
+            self.root_window.after(
+                0,
+                lambda sock=accepted_socket, addr=client_address: self.attach_accepted_socket(sock, addr),
+            )
+
+    def attach_accepted_socket(self, accepted_socket: socket.socket, client_address: tuple) -> None:
+        if self.is_connected:
+            self.log("已有连接，先断开旧连接再接入新连接")
+            self.disconnect()
+        self.connected_socket = accepted_socket
+        self.frame_socket = FrameSocket(accepted_socket)
+        self.receive_thread = threading.Thread(target=self.receive_loop, daemon=True)
+        self.receive_thread.start()
+        self.update_ui_for_connection(True)
+        self.manual_search_until_connected = False
+        self.log(f"已接入连接: {client_address[0]}:{client_address[1]}")
+        self.send_json({"type": "hello", "role": SERVER_ROLE})
+
+    def discovery_responder_loop(self, port_number: int) -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_socket:
+            udp_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                udp_socket.bind(("", DISCOVERY_PORT))
+            except OSError:
+                self.log(f"UDP 响应器无法绑定 {DISCOVERY_PORT}（可能被占用），仅靠主动广播发现对端")
+                return
+            udp_socket.settimeout(0.5)
+            while not self.discovery_responder_stop.is_set():
+                try:
+                    payload, remote_addr = udp_socket.recvfrom(2048)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                try:
+                    request = json.loads(payload.decode("utf-8"))
+                except Exception:
+                    continue
+                if request.get("type") != DISCOVERY_REQUEST_TYPE:
+                    continue
+                local_ips = self.get_local_ip_addresses()
+                announce_ip = self.choose_announce_ip(local_ips, remote_addr[0])
+                response_bytes = json.dumps(
+                    {"type": DISCOVERY_RESPONSE_TYPE, "ip": announce_ip, "port": port_number},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                try:
+                    udp_socket.sendto(response_bytes, remote_addr)
+                except OSError:
+                    pass
+
+    def discovery_broadcaster_loop(self, port_number: int) -> None:
+        while not self.discovery_broadcaster_stop.is_set():
+            if not self.is_connected and self.is_server_running:
+                local_ips = self.get_local_ip_addresses()
+                announce_ip = local_ips[0] if local_ips else ""
+                response_bytes = json.dumps(
+                    {"type": DISCOVERY_RESPONSE_TYPE, "ip": announce_ip, "port": port_number},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                targets = self.get_discovery_targets_quiet()
+                try:
+                    broadcast_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    broadcast_socket.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                    for target in targets:
+                        try:
+                            broadcast_socket.sendto(response_bytes, (target, DISCOVERY_PORT))
+                        except OSError:
+                            continue
+                    broadcast_socket.close()
+                except OSError:
+                    pass
+            if self.discovery_broadcaster_stop.wait(DISCOVERY_BROADCAST_INTERVAL_SECONDS):
+                break
 
     def choose_receive_folder(self) -> None:
         selected_dir = filedialog.askdirectory(initialdir=str(self.received_folder), title="选择接收文件目录")
@@ -294,7 +605,7 @@ class ClientApp:
             self.start_auto_connect_attempt(manual_trigger=False)
 
     def auto_connect_tick(self) -> None:
-        if (self.auto_connect_enabled or self.manual_search_until_connected) and not self.is_connected:
+        if self.app_mode != "server" and (self.auto_connect_enabled or self.manual_search_until_connected) and not self.is_connected:
             self.start_auto_connect_attempt(manual_trigger=False)
         self.root_window.after(2500, self.auto_connect_tick)
 
@@ -819,6 +1130,7 @@ class ClientApp:
         self.connect_button.config(state=tk.DISABLED if connected else tk.NORMAL)
         self.one_click_connect_button.config(state=tk.DISABLED if connected else tk.NORMAL)
         self.disconnect_button.config(state=tk.NORMAL if connected else tk.DISABLED)
+        self.server_disconnect_button.config(state=tk.NORMAL if connected else tk.DISABLED)
 
         send_state = tk.NORMAL if connected else tk.DISABLED
         self.send_file_button.config(state=tk.DISABLED if self.file_send_in_progress else send_state)
@@ -865,7 +1177,7 @@ class ClientApp:
             self.update_ui_for_connection(True)
             self.manual_search_until_connected = False
             self.log(f"已连接 {ip_address}:{port_number}")
-            self.send_json({"type": "hello", "role": "windows_client"})
+            self.send_json({"type": "hello", "role": CLIENT_ROLE})
             return True
         except Exception as connection_error:
             if not show_error:
@@ -1120,60 +1432,14 @@ class ClientApp:
 
         return done_text, total_text
 
-    def handle_json_message(self, payload_bytes: bytes) -> None:
-        try:
-            payload = json.loads(payload_bytes.decode("utf-8"))
-        except Exception as decode_error:
-            self.log(f"JSON 解析失败: {decode_error}")
-            return
-
-        message_type = payload.get("type", "")
-        if message_type == "hello":
-            self.log(f"对端握手: {payload}")
-            return
-
-        if message_type == "text":
-            self.log(f"手机: {payload.get('text', '')}")
-            return
-
-        if message_type == "clipboard":
-            text_content = payload.get("text", "")
-            self.log(f"手机剪贴板: {text_content}")
-            self.root_window.clipboard_clear()
-            self.root_window.clipboard_append(text_content)
-            return
-
-        if message_type == "file_meta":
-            file_name = payload.get("name", "unknown.bin")
-            file_size = int(payload.get("size", 0))
-            transfer_id = payload.get("transferId", f"remote-{int(time.time())}")
-
-            output_path = self.make_unique_path(self.received_folder / file_name)
-            self.incoming_file_state = IncomingFileState(file_name, file_size, transfer_id, output_path)
-            self.log(f"开始接收文件: {file_name} ({file_size} bytes)")
-            self.log(f"保存到: {output_path}")
-            return
-
-        if message_type == "file_done":
-            transfer_id = payload.get("transferId", "")
-            if self.incoming_file_state and self.incoming_file_state.transfer_id == transfer_id:
-                self.incoming_file_state.close()
-                self.log(
-                    f"文件接收完成: {self.incoming_file_state.output_path.name} "
-                    f"({self.incoming_file_state.received_size} bytes)"
-                )
-                self.log(f"接收文件路径: {self.incoming_file_state.output_path}")
-                self.incoming_file_state = None
-            return
-
-        if message_type == "error":
-            self.log(f"对端错误: {payload.get('message', '')}")
-
-    def handle_file_bytes(self, payload_bytes: bytes) -> None:
-        if not self.incoming_file_state:
-            self.log("收到文件分片但没有 file_meta")
-            return
-        self.incoming_file_state.append_bytes(payload_bytes)
+    @staticmethod
+    def peer_label(payload: dict) -> str:
+        source = str(payload.get("from", "")).strip().lower()
+        if source == "android":
+            return "手机"
+        if source == "windows":
+            return "电脑"
+        return "对端"
 
     def handle_json_message(self, payload_bytes: bytes) -> None:
         try:
@@ -1188,12 +1454,12 @@ class ClientApp:
             return
 
         if message_type == "text":
-            self.log(f"手机: {payload.get('text', '')}")
+            self.log(f"{self.peer_label(payload)}: {payload.get('text', '')}")
             return
 
         if message_type == "clipboard":
             text_content = payload.get("text", "")
-            self.log(f"手机剪贴板: {text_content}")
+            self.log(f"{self.peer_label(payload)}剪贴板: {text_content}")
             self.root_window.clipboard_clear()
             self.root_window.clipboard_append(text_content)
             return
@@ -1283,6 +1549,10 @@ def main() -> None:
     app = ClientApp(root_window)
 
     def on_close() -> None:
+        try:
+            app.stop_server()
+        except Exception:
+            pass
         app.disconnect()
         root_window.destroy()
 
