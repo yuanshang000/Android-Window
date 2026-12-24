@@ -168,7 +168,7 @@ def main() -> None:
     ):
         _draw_glyph(glyph).save(ICON_DIR / f"{glyph}.png")
 
-    print("图标已生成:", ASSETS_DIR)
+    print("icons generated:", ASSETS_DIR)
 
 
 if __name__ == "__main__":
