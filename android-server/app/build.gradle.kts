@@ -1,7 +1,27 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+// 统一签名：keystore 与密码随仓库一起维护，保证每次发布的 APK 都使用同一把密钥，
+// 这样新版本才能覆盖安装旧版本（升级不丢数据）。
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val hasReleaseSigning = keystorePropertiesFile.exists()
+val keystoreProperties = Properties().apply {
+    if (hasReleaseSigning) {
+        FileInputStream(keystorePropertiesFile).use { load(it) }
+    }
+}
+
+// 版本号可由 CI 传入：-PhotspotVersionName=2.0.1 -PhotspotVersionCode=20001
+val appVersionName = (project.findProperty("hotspotVersionName") as String?)
+    ?.trim()
+    ?.takeIf { it.isNotEmpty() }
+    ?: "2.0.0"
+val appVersionCode = (project.findProperty("hotspotVersionCode") as String?)?.toIntOrNull() ?: 20000
 
 android {
     namespace = "com.example.hotspotserver"
@@ -11,10 +31,21 @@ android {
         applicationId = "com.example.hotspotserver"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
@@ -24,6 +55,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
@@ -38,6 +72,16 @@ android {
 
     buildFeatures {
         viewBinding = true
+    }
+}
+
+// 规范 APK 产物名：HotspotTransfer-<版本>-<release|debug>.apk
+android {
+    applicationVariants.all {
+        outputs.all {
+            val impl = this as com.android.build.gradle.internal.api.BaseVariantOutputImpl
+            impl.outputFileName = "HotspotTransfer-$appVersionName-$name.apk"
+        }
     }
 }
 

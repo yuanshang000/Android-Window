@@ -473,19 +473,37 @@ class ClientApp:
             fg=MUTED,
             font=("Microsoft YaHei UI", 9, "bold"),
         ).pack(side=tk.LEFT, padx=(0, 12))
-        ttk.Radiobutton(
+        tk.Radiobutton(
             mode_row,
             text="客户端 · 主动连接",
             variable=self.app_mode_var,
             value="client",
             command=self.on_mode_change,
+            bg=CARD,
+            fg=TEXT,
+            activebackground=CARD,
+            activeforeground=PRIMARY,
+            selectcolor="#ffffff",
+            font=("Microsoft YaHei UI", 10),
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
         ).pack(side=tk.LEFT, padx=(0, 18))
-        ttk.Radiobutton(
+        tk.Radiobutton(
             mode_row,
             text="服务端 · 等待连接",
             variable=self.app_mode_var,
             value="server",
             command=self.on_mode_change,
+            bg=CARD,
+            fg=TEXT,
+            activebackground=CARD,
+            activeforeground=PRIMARY,
+            selectcolor="#ffffff",
+            font=("Microsoft YaHei UI", 10),
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
         ).pack(side=tk.LEFT)
 
         self.connection_body = self.make_card(body, title="连接")
@@ -502,11 +520,20 @@ class ClientApp:
         self.one_click_connect_button = self.make_button(
             client_row_two, "一键连接", "search", self.one_click_connect
         )
-        self.auto_connect_checkbutton = ttk.Checkbutton(
+        self.auto_connect_checkbutton = tk.Checkbutton(
             client_row_two,
             text="自动连接",
             variable=self.auto_connect_var,
             command=self.on_auto_connect_toggle,
+            bg=CARD,
+            fg=TEXT,
+            activebackground=CARD,
+            activeforeground=PRIMARY,
+            selectcolor="#ffffff",
+            font=("Microsoft YaHei UI", 10),
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
         )
         self.auto_connect_checkbutton.pack(side=tk.LEFT, padx=(2, 12))
         self.scan_qr_button = self.make_button(client_row_two, "扫码连接", "qr", self.scan_qr_connect)
