@@ -12,12 +12,16 @@
 
     <application
         android:allowBackup="true"
-        android:label="Hotspot Server"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Material3.DayNight.NoActionBar">
+        android:theme="@style/Theme.HotspotTransfer">
+        <!-- launchMode=singleTask：只保留一个界面实例，再次点桌面图标只回到已打开的窗口 -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

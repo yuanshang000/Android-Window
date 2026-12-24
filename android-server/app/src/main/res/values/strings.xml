@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">热点传输</string>
+    <string name="app_subtitle">手机 ⇄ 电脑 · 局域网直连传输</string>
+    <string name="mode_title">传输模式</string>
+    <string name="mode_pc_phone">电脑-手机</string>
+    <string name="mode_phone_phone">手机-手机</string>
+    <string name="phone_role_title">手机角色</string>
+    <string name="role_server">服务端</string>
+    <string name="role_client">客户端</string>
+    <string name="status_title">状态</string>
+    <string name="status_idle">状态: 未启动</string>
+    <string name="connection_title">连接</string>
+    <string name="port_title">端口</string>
+    <string name="server_ip_title">服务端 IP</string>
+    <string name="start_server">启动服务</string>
+    <string name="stop_server">停止服务</string>
+    <string name="show_qr">显示连接二维码</string>
+    <string name="hide_qr">隐藏连接二维码</string>
+    <string name="connect">连接</string>
+    <string name="disconnect">断开</string>
+    <string name="one_click_connect">一键连接</string>
+    <string name="scan_qr_connect">扫码连接</string>
+    <string name="auto_connect">自动连接</string>
+    <string name="transfer_title">传输</string>
+    <string name="send_file">发送文件</string>
+    <string name="send_clipboard">发送剪贴板</string>
+    <string name="message_hint">输入消息</string>
+    <string name="send_message">发送</string>
+    <string name="receive_folder_title">接收目录</string>
+    <string name="choose_receive_folder">选择接收目录（可选）</string>
+    <string name="open_download_folder">打开下载文件夹</string>
+    <string name="log_title">日志</string>
+    <string name="clear_log">清空</string>
+    <string name="single_instance_hint">热点传输已在运行，已切换到当前窗口（不支持双开）</string>
+    <string name="qr_content_description">连接二维码</string>
+</resources>

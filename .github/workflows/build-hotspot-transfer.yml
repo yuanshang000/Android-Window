@@ -40,10 +40,10 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Setup Gradle 8.7
+      - name: Setup Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.7"
+          gradle-version: "8.9"
 
       - name: Accept Android SDK licenses
         run: yes | sdkmanager --licenses
@@ -81,11 +81,19 @@ jobs:
       - name: Install packaging tools
         run: python -m pip install --upgrade pip pyinstaller opencv-python zxing-cpp pillow
 
+      - name: Generate icon assets
+        run: python tools/generate_icons.py
+
       - name: Validate client syntax
         run: python -m py_compile client.py
 
       - name: Build onefile exe
-        run: pyinstaller --noconfirm --clean --onefile --windowed --name HotspotTransferClient client.py
+        run: >
+          pyinstaller --noconfirm --clean --onefile --windowed
+          --name HotspotTransferClient
+          --icon assets/icon.ico
+          --add-data "assets;assets"
+          client.py
 
       - name: Upload EXE artifact
         uses: actions/upload-artifact@v4

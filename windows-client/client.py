@@ -5,12 +5,20 @@ import re
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, scrolledtext
+from tkinter import filedialog, messagebox, ttk
 from urllib.parse import parse_qs, urlparse
+
+try:
+    import ctypes
+    from ctypes import wintypes
+except Exception:
+    ctypes = None
+    wintypes = None
 
 try:
     import cv2
@@ -32,6 +40,19 @@ try:
 except Exception:
     ImageGrab = None
 
+
+APP_TITLE = "Hotspot 传输"
+SINGLE_INSTANCE_MUTEX = "Local\\HotspotTransferClient.SingleInstance"
+ERROR_ALREADY_EXISTS = 183
+
+BG = "#f5f7fb"
+CARD = "#ffffff"
+TEXT = "#1e293b"
+MUTED = "#64748b"
+BORDER = "#e2e8f0"
+PRIMARY = "#2563eb"
+PRIMARY_DARK = "#1d4ed8"
+DANGER = "#dc2626"
 
 FRAME_JSON = 1
 FRAME_FILE_BYTES = 2
@@ -104,8 +125,14 @@ class IncomingFileState:
 class ClientApp:
     def __init__(self, root_window: tk.Tk):
         self.root_window = root_window
-        self.root_window.title("Hotspot Transfer Client")
-        self.root_window.geometry("980x720")
+        self.root_window.title(f"{APP_TITLE} · Windows 客户端")
+        self.root_window.geometry("1020x820")
+        self.root_window.minsize(880, 700)
+        self.root_window.configure(bg=BG)
+
+        self.icon_images: dict[str, tk.PhotoImage | None] = {}
+        self.progress_value = 0.0
+        self.last_receive_ui_update = 0.0
 
         self.connected_socket: socket.socket | None = None
         self.frame_socket: FrameSocket | None = None
@@ -137,6 +164,11 @@ class ClientApp:
         self.config_dir = Path(os.getenv("APPDATA", str(Path.home()))) / "HotspotTransferClient"
         self.config_dir.mkdir(parents=True, exist_ok=True)
         self.config_path = self.config_dir / "client_config.json"
+
+        saved_endpoints = self.read_config()
+        self.saved_client_ip = str(saved_endpoints.get("client_ip", "192.168.43.1"))
+        self.saved_client_port = str(saved_endpoints.get("client_port", "5050"))
+        self.saved_server_port = str(saved_endpoints.get("server_port", "5050"))
 
         self.auto_connect_enabled = self.load_auto_connect_enabled()
         self.auto_connect_var = tk.BooleanVar(value=self.auto_connect_enabled)
@@ -210,136 +242,404 @@ class ClientApp:
     def write_config(self, payload: dict) -> None:
         self.config_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    def build_ui(self) -> None:
-        mode_frame = tk.Frame(self.root_window)
-        mode_frame.pack(fill=tk.X, padx=12, pady=(10, 4))
+    def save_endpoints(self) -> None:
+        content = self.read_config()
+        content["client_ip"] = self.ip_entry.get().strip()
+        content["client_port"] = self.port_entry.get().strip()
+        content["server_port"] = self.server_port_entry.get().strip()
+        self.write_config(content)
 
-        tk.Label(mode_frame, text="模式").pack(side=tk.LEFT)
-        tk.Radiobutton(
-            mode_frame,
-            text="客户端（连接对方）",
+    def asset_path(self, *parts: str) -> Path:
+        base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+        return base.joinpath(*parts)
+
+    def load_icon_file(self, *parts: str) -> tk.PhotoImage | None:
+        key = "/".join(parts)
+        if key in self.icon_images:
+            return self.icon_images[key]
+        image: tk.PhotoImage | None = None
+        path = self.asset_path(*parts)
+        if path.exists():
+            try:
+                image = tk.PhotoImage(file=str(path))
+            except tk.TclError:
+                image = None
+        self.icon_images[key] = image
+        return image
+
+    def icon(self, name: str) -> tk.PhotoImage | None:
+        return self.load_icon_file("assets", "icons", f"{name}.png")
+
+    def apply_window_icon(self) -> None:
+        ico_path = self.asset_path("assets", "icon.ico")
+        if os.name == "nt" and ico_path.exists():
+            try:
+                self.root_window.iconbitmap(default=str(ico_path))
+                return
+            except tk.TclError:
+                pass
+        icon_image = self.load_icon_file("assets", "icon.png")
+        if icon_image is not None:
+            try:
+                self.root_window.iconphoto(True, icon_image)
+            except tk.TclError:
+                pass
+
+    def build_styles(self) -> None:
+        style = ttk.Style(self.root_window)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        base_font = ("Microsoft YaHei UI", 10)
+        style.configure(".", background=BG, foreground=TEXT, font=base_font)
+        style.configure("TFrame", background=BG)
+        style.configure("TLabel", background=BG, foreground=TEXT, font=base_font)
+        style.configure("TRadiobutton", background=CARD, foreground=TEXT, font=base_font)
+        style.map("TRadiobutton", foreground=[("selected", PRIMARY)])
+        style.configure("TCheckbutton", background=CARD, foreground=TEXT, font=base_font)
+        style.map("TCheckbutton", foreground=[("selected", PRIMARY)])
+        style.configure(
+            "Accent.TButton",
+            background=PRIMARY,
+            foreground="#ffffff",
+            borderwidth=0,
+            focusthickness=0,
+            padding=(14, 6),
+            font=base_font,
+        )
+        style.map(
+            "Accent.TButton",
+            background=[("disabled", "#c7d2fe"), ("active", PRIMARY_DARK)],
+            foreground=[("disabled", "#ffffff"), ("active", "#ffffff")],
+        )
+        style.configure(
+            "Secondary.TButton",
+            background="#eef2ff",
+            foreground=PRIMARY,
+            borderwidth=0,
+            focusthickness=0,
+            padding=(12, 6),
+            font=base_font,
+        )
+        style.map(
+            "Secondary.TButton",
+            background=[("disabled", "#f1f5f9"), ("active", "#dbe4ff")],
+            foreground=[("disabled", "#94a3b8"), ("active", PRIMARY_DARK)],
+        )
+        style.configure(
+            "Danger.TButton",
+            background="#fee2e2",
+            foreground=DANGER,
+            borderwidth=0,
+            focusthickness=0,
+            padding=(12, 6),
+            font=base_font,
+        )
+        style.map(
+            "Danger.TButton",
+            background=[("disabled", "#f1f5f9"), ("active", "#fecaca")],
+            foreground=[("disabled", "#94a3b8"), ("active", "#b91c1c")],
+        )
+        style.configure(
+            "Horizontal.TProgressbar",
+            background=PRIMARY,
+            troughcolor="#e2e8f0",
+            borderwidth=0,
+            thickness=8,
+        )
+        style.configure(
+            "Vertical.TScrollbar",
+            background="#e2e8f0",
+            troughcolor=CARD,
+            borderwidth=0,
+            arrowsize=12,
+        )
+
+    def make_card(self, parent: tk.Widget, title: str | None = None, expand: bool = False) -> tk.Frame:
+        outer = tk.Frame(parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        outer.pack(fill=tk.BOTH if expand else tk.X, expand=expand, pady=(0, 10))
+        inner = tk.Frame(outer, bg=CARD)
+        inner.pack(fill=tk.BOTH if expand else tk.X, expand=expand, padx=16, pady=12)
+        if title:
+            tk.Label(
+                inner,
+                text=title,
+                bg=CARD,
+                fg=MUTED,
+                font=("Microsoft YaHei UI", 9, "bold"),
+                anchor="w",
+            ).pack(fill=tk.X, pady=(0, 8))
+        return inner
+
+    def make_button(
+        self,
+        parent: tk.Widget,
+        text: str,
+        icon_name: str | None,
+        command,
+        style: str = "Secondary.TButton",
+    ) -> ttk.Button:
+        image = self.icon(icon_name) if icon_name else None
+        if image is not None:
+            button = ttk.Button(parent, text=text, command=command, style=style, image=image, compound=tk.LEFT)
+        else:
+            button = ttk.Button(parent, text=text, command=command, style=style)
+        button.pack(side=tk.LEFT, padx=(0, 8))
+        return button
+
+    def make_field(
+        self,
+        parent: tk.Widget,
+        label_text: str,
+        default_value: str,
+        width: int,
+        numeric: bool = False,
+    ) -> tk.Entry:
+        tk.Label(
+            parent,
+            text=label_text,
+            bg=CARD,
+            fg=MUTED,
+            font=("Microsoft YaHei UI", 9),
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        entry = tk.Entry(
+            parent,
+            width=width,
+            relief="flat",
+            bg="#f8fafc",
+            fg=TEXT,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            highlightcolor=PRIMARY,
+            insertbackground=TEXT,
+            font=("Consolas", 10) if numeric else ("Microsoft YaHei UI", 10),
+        )
+        entry.insert(0, default_value)
+        entry.pack(side=tk.LEFT, ipady=4, padx=(0, 14))
+        return entry
+
+    def build_header(self) -> None:
+        header = tk.Frame(self.root_window, bg=PRIMARY)
+        header.pack(fill=tk.X)
+
+        icon_image = self.load_icon_file("assets", "icons", "app.png")
+        if icon_image is not None:
+            tk.Label(header, image=icon_image, bg=PRIMARY).pack(side=tk.LEFT, padx=(18, 12), pady=14)
+
+        title_box = tk.Frame(header, bg=PRIMARY)
+        title_box.pack(side=tk.LEFT, pady=14)
+        tk.Label(
+            title_box,
+            text=APP_TITLE,
+            bg=PRIMARY,
+            fg="#ffffff",
+            font=("Microsoft YaHei UI", 15, "bold"),
+        ).pack(anchor="w")
+        tk.Label(
+            title_box,
+            text="手机 ⇄ 电脑 · 局域网直连传输",
+            bg=PRIMARY,
+            fg="#c7dbfe",
+            font=("Microsoft YaHei UI", 9),
+        ).pack(anchor="w", pady=(2, 0))
+
+        self.header_status = tk.Label(
+            header,
+            text="未连接",
+            bg="#1e3a8a",
+            fg="#dbeafe",
+            font=("Microsoft YaHei UI", 9),
+            padx=14,
+            pady=5,
+        )
+        self.header_status.pack(side=tk.RIGHT, padx=18)
+
+    def build_ui(self) -> None:
+        self.build_styles()
+        self.apply_window_icon()
+        self.build_header()
+
+        body = tk.Frame(self.root_window, bg=BG)
+        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=12)
+
+        mode_card = self.make_card(body)
+        mode_row = tk.Frame(mode_card, bg=CARD)
+        mode_row.pack(fill=tk.X)
+        tk.Label(
+            mode_row,
+            text="模式",
+            bg=CARD,
+            fg=MUTED,
+            font=("Microsoft YaHei UI", 9, "bold"),
+        ).pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Radiobutton(
+            mode_row,
+            text="客户端 · 主动连接",
             variable=self.app_mode_var,
             value="client",
             command=self.on_mode_change,
-        ).pack(side=tk.LEFT, padx=(8, 4))
-        tk.Radiobutton(
-            mode_frame,
-            text="服务端（被对方连接）",
+        ).pack(side=tk.LEFT, padx=(0, 18))
+        ttk.Radiobutton(
+            mode_row,
+            text="服务端 · 等待连接",
             variable=self.app_mode_var,
             value="server",
             command=self.on_mode_change,
-        ).pack(side=tk.LEFT, padx=(4, 0))
+        ).pack(side=tk.LEFT)
 
-        self.client_panel = tk.Frame(self.root_window)
-        self.client_panel.pack(fill=tk.X, padx=12, pady=4)
+        self.connection_body = self.make_card(body, title="连接")
 
-        tk.Label(self.client_panel, text="IP").pack(side=tk.LEFT)
-        self.ip_entry = tk.Entry(self.client_panel, width=18)
-        self.ip_entry.insert(0, "192.168.43.1")
-        self.ip_entry.pack(side=tk.LEFT, padx=(6, 10))
+        self.client_panel = tk.Frame(self.connection_body, bg=CARD)
+        client_row_one = tk.Frame(self.client_panel, bg=CARD)
+        client_row_one.pack(fill=tk.X)
+        self.ip_entry = self.make_field(client_row_one, "IP", self.saved_client_ip, 18, numeric=True)
+        self.port_entry = self.make_field(client_row_one, "端口", self.saved_client_port, 8, numeric=True)
 
-        tk.Label(self.client_panel, text="端口").pack(side=tk.LEFT)
-        self.port_entry = tk.Entry(self.client_panel, width=8)
-        self.port_entry.insert(0, "5050")
-        self.port_entry.pack(side=tk.LEFT, padx=(6, 10))
-
-        self.connect_button = tk.Button(self.client_panel, text="连接", command=self.connect_to_server)
-        self.connect_button.pack(side=tk.LEFT, padx=(0, 8))
-
-        self.one_click_connect_button = tk.Button(self.client_panel, text="一键连接", command=self.one_click_connect)
-        self.one_click_connect_button.pack(side=tk.LEFT, padx=(0, 8))
-
-        self.auto_connect_checkbutton = tk.Checkbutton(
-            self.client_panel,
+        client_row_two = tk.Frame(self.client_panel, bg=CARD)
+        client_row_two.pack(fill=tk.X, pady=(10, 0))
+        self.connect_button = self.make_button(client_row_two, "连接", "link", self.connect_to_server, "Accent.TButton")
+        self.one_click_connect_button = self.make_button(
+            client_row_two, "一键连接", "search", self.one_click_connect
+        )
+        self.auto_connect_checkbutton = ttk.Checkbutton(
+            client_row_two,
             text="自动连接",
             variable=self.auto_connect_var,
             command=self.on_auto_connect_toggle,
         )
-        self.auto_connect_checkbutton.pack(side=tk.LEFT, padx=(0, 8))
+        self.auto_connect_checkbutton.pack(side=tk.LEFT, padx=(2, 12))
+        self.scan_qr_button = self.make_button(client_row_two, "扫码连接", "qr", self.scan_qr_connect)
+        self.disconnect_button = self.make_button(client_row_two, "断开", "unlink", self.disconnect, "Danger.TButton")
+        self.disconnect_button.config(state=tk.DISABLED)
 
-        self.disconnect_button = tk.Button(self.client_panel, text="断开", command=self.disconnect, state=tk.DISABLED)
-        self.disconnect_button.pack(side=tk.LEFT)
-
-        self.scan_qr_button = tk.Button(self.client_panel, text="扫码连接", command=self.scan_qr_connect)
-        self.scan_qr_button.pack(side=tk.LEFT, padx=(8, 0))
-
-        self.server_panel = tk.Frame(self.root_window)
-
-        tk.Label(self.server_panel, text="监听端口").pack(side=tk.LEFT)
-        self.server_port_entry = tk.Entry(self.server_panel, width=8)
-        self.server_port_entry.insert(0, "5050")
-        self.server_port_entry.pack(side=tk.LEFT, padx=(6, 10))
-
-        self.start_server_button = tk.Button(self.server_panel, text="启动服务", command=self.start_server)
-        self.start_server_button.pack(side=tk.LEFT, padx=(0, 8))
-
-        self.stop_server_button = tk.Button(
-            self.server_panel,
-            text="停止服务",
-            command=self.stop_server,
-            state=tk.DISABLED,
+        self.server_panel = tk.Frame(self.connection_body, bg=CARD)
+        server_row_one = tk.Frame(self.server_panel, bg=CARD)
+        server_row_one.pack(fill=tk.X)
+        self.server_port_entry = self.make_field(server_row_one, "监听端口", self.saved_server_port, 8, numeric=True)
+        self.start_server_button = self.make_button(
+            server_row_one, "启动服务", "play", self.start_server, "Accent.TButton"
         )
-        self.stop_server_button.pack(side=tk.LEFT, padx=(0, 8))
+        self.stop_server_button = self.make_button(
+            server_row_one, "停止服务", "stop", self.stop_server, "Danger.TButton"
+        )
+        self.stop_server_button.config(state=tk.DISABLED)
 
-        tk.Label(self.server_panel, text="本机IP:").pack(side=tk.LEFT, padx=(8, 4))
-        self.local_ip_label = tk.Label(self.server_panel, text="未获取", fg="#555555")
-        self.local_ip_label.pack(side=tk.LEFT, padx=(0, 12))
-
-        tk.Label(self.server_panel, text="状态:").pack(side=tk.LEFT, padx=(8, 4))
-        self.server_status_label = tk.Label(self.server_panel, text="未启动", fg="#555555")
+        server_row_two = tk.Frame(self.server_panel, bg=CARD)
+        server_row_two.pack(fill=tk.X, pady=(10, 0))
+        tk.Label(
+            server_row_two,
+            text="本机IP",
+            bg=CARD,
+            fg=MUTED,
+            font=("Microsoft YaHei UI", 9),
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        self.local_ip_label = tk.Label(server_row_two, text="未获取", bg=CARD, fg=TEXT, font=("Consolas", 10))
+        self.local_ip_label.pack(side=tk.LEFT, padx=(0, 18))
+        tk.Label(
+            server_row_two,
+            text="状态",
+            bg=CARD,
+            fg=MUTED,
+            font=("Microsoft YaHei UI", 9),
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        self.server_status_label = tk.Label(
+            server_row_two,
+            text="未启动",
+            bg=CARD,
+            fg=MUTED,
+            font=("Microsoft YaHei UI", 9),
+        )
         self.server_status_label.pack(side=tk.LEFT)
-
-        self.server_disconnect_button = tk.Button(
-            self.server_panel,
-            text="断开对端",
-            command=self.disconnect,
-            state=tk.DISABLED,
+        self.server_disconnect_button = self.make_button(
+            server_row_two, "断开对端", "unlink", self.disconnect, "Danger.TButton"
         )
-        self.server_disconnect_button.pack(side=tk.LEFT, padx=(12, 0))
+        self.server_disconnect_button.config(state=tk.DISABLED)
 
-        self.action_frame = tk.Frame(self.root_window)
-        self.action_frame.pack(fill=tk.X, padx=12, pady=6)
+        self.action_frame = self.make_card(body, title="传输")
+        action_row = tk.Frame(self.action_frame, bg=CARD)
+        action_row.pack(fill=tk.X)
+        self.send_file_button = self.make_button(action_row, "发送文件", "file", self.send_file, "Accent.TButton")
+        self.send_file_button.config(state=tk.DISABLED)
+        self.send_clipboard_button = self.make_button(action_row, "发送剪贴板", "clipboard", self.send_clipboard)
+        self.send_clipboard_button.config(state=tk.DISABLED)
+
+        message_row = tk.Frame(self.action_frame, bg=CARD)
+        message_row.pack(fill=tk.X, pady=(10, 0))
+        self.message_entry = tk.Entry(
+            message_row,
+            relief="flat",
+            bg="#f8fafc",
+            fg=TEXT,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            highlightcolor=PRIMARY,
+            insertbackground=TEXT,
+            font=("Microsoft YaHei UI", 10),
+        )
+        self.message_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=5, padx=(0, 8))
+        self.message_entry.bind("<Return>", lambda _event: self.send_message())
+        self.send_message_button = self.make_button(
+            message_row, "发送消息", "message", self.send_message, "Accent.TButton"
+        )
+        self.send_message_button.config(state=tk.DISABLED)
+
+        progress_row = tk.Frame(self.action_frame, bg=CARD)
+        progress_row.pack(fill=tk.X, pady=(10, 0))
+        self.progress_bar = ttk.Progressbar(progress_row, style="Horizontal.TProgressbar", maximum=100, value=0)
+        self.progress_bar.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.progress_label = tk.Label(
+            progress_row,
+            text="空闲",
+            bg=CARD,
+            fg=MUTED,
+            font=("Microsoft YaHei UI", 9),
+            width=22,
+            anchor="e",
+        )
+        self.progress_label.pack(side=tk.LEFT, padx=(10, 0))
+
+        folder_card = self.make_card(body, title="接收目录")
+        folder_row = tk.Frame(folder_card, bg=CARD)
+        folder_row.pack(fill=tk.X)
+        self.receive_folder_entry = tk.Entry(
+            folder_row,
+            textvariable=self.receive_folder_var,
+            relief="flat",
+            bg="#f8fafc",
+            fg=TEXT,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            highlightcolor=PRIMARY,
+            insertbackground=TEXT,
+            font=("Consolas", 9),
+        )
+        self.receive_folder_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=5, padx=(0, 10))
+        self.choose_folder_button = self.make_button(folder_row, "选择目录", "folder", self.choose_receive_folder)
+        self.open_folder_button = self.make_button(folder_row, "打开目录", "open", self.open_receive_folder)
+
+        log_card = self.make_card(body, title="日志", expand=True)
+        log_box = tk.Frame(log_card, bg=CARD)
+        log_box.pack(fill=tk.BOTH, expand=True)
+        self.log_area = tk.Text(
+            log_box,
+            wrap=tk.WORD,
+            bg="#0b1220",
+            fg="#cbd5e1",
+            insertbackground="#cbd5e1",
+            relief="flat",
+            font=("Consolas", 9),
+            padx=10,
+            pady=8,
+            height=10,
+        )
+        log_scroll = ttk.Scrollbar(log_box, orient=tk.VERTICAL, command=self.log_area.yview)
+        self.log_area.configure(yscrollcommand=log_scroll.set)
+        log_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.log_area.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
         self.apply_mode_ui()
-
-        self.send_file_button = tk.Button(self.action_frame, text="发送文件", command=self.send_file, state=tk.DISABLED)
-        self.send_file_button.pack(side=tk.LEFT)
-
-        self.send_clipboard_button = tk.Button(
-            self.action_frame,
-            text="发送剪贴板",
-            command=self.send_clipboard,
-            state=tk.DISABLED,
-        )
-        self.send_clipboard_button.pack(side=tk.LEFT, padx=(8, 0))
-
-        folder_frame = tk.Frame(self.root_window)
-        folder_frame.pack(fill=tk.X, padx=12, pady=6)
-
-        tk.Label(folder_frame, text="接收目录").pack(side=tk.LEFT)
-        self.receive_folder_entry = tk.Entry(folder_frame, textvariable=self.receive_folder_var)
-        self.receive_folder_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 8))
-
-        self.choose_folder_button = tk.Button(folder_frame, text="选择目录", command=self.choose_receive_folder)
-        self.choose_folder_button.pack(side=tk.LEFT)
-
-        self.open_folder_button = tk.Button(folder_frame, text="打开目录", command=self.open_receive_folder)
-        self.open_folder_button.pack(side=tk.LEFT, padx=(8, 0))
-
-        message_frame = tk.Frame(self.root_window)
-        message_frame.pack(fill=tk.X, padx=12, pady=6)
-
-        self.message_entry = tk.Entry(message_frame)
-        self.message_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-        self.send_message_button = tk.Button(message_frame, text="发送消息", command=self.send_message, state=tk.DISABLED)
-        self.send_message_button.pack(side=tk.LEFT, padx=(8, 0))
-
-        log_frame = tk.Frame(self.root_window)
-        log_frame.pack(fill=tk.BOTH, expand=True, padx=12, pady=8)
-
-        self.log_area = scrolledtext.ScrolledText(log_frame, wrap=tk.WORD)
-        self.log_area.pack(fill=tk.BOTH, expand=True)
+        self.update_status_pill()
 
     def on_mode_change(self) -> None:
         new_mode = self.app_mode_var.get()
@@ -359,11 +659,34 @@ class ClientApp:
     def apply_mode_ui(self) -> None:
         if self.app_mode == "server":
             self.client_panel.pack_forget()
-            self.server_panel.pack(fill=tk.X, padx=12, pady=4, before=self.action_frame)
+            self.server_panel.pack(fill=tk.X)
             self.local_ip_label.config(text=self.format_local_ip_text())
         else:
             self.server_panel.pack_forget()
-            self.client_panel.pack(fill=tk.X, padx=12, pady=4, before=self.action_frame)
+            self.client_panel.pack(fill=tk.X)
+        self.update_status_pill()
+
+    def update_status_pill(self) -> None:
+        if not hasattr(self, "header_status"):
+            return
+        if self.is_connected:
+            text, background, foreground = "已连接", "#15803d", "#dcfce7"
+        elif self.is_server_running:
+            text, background, foreground = "监听中", "#b45309", "#fef3c7"
+        else:
+            text, background, foreground = "未连接", "#1e3a8a", "#dbeafe"
+        self.header_status.config(text=text, bg=background, fg=foreground)
+
+    def update_progress(self, percent: float, label_text: str = "") -> None:
+        clamped = max(0.0, min(100.0, float(percent)))
+        self.progress_value = clamped
+        self.progress_bar.config(value=clamped)
+        self.progress_label.config(text=label_text or f"{clamped:.1f}%")
+
+    def reset_progress(self) -> None:
+        self.progress_value = 0.0
+        self.progress_bar.config(value=0)
+        self.progress_label.config(text="空闲")
 
     def format_local_ip_text(self) -> str:
         addresses = self.get_local_ip_addresses()
@@ -1137,6 +1460,10 @@ class ClientApp:
         self.send_clipboard_button.config(state=send_state)
         self.send_message_button.config(state=send_state)
 
+        self.update_status_pill()
+        if not connected:
+            self.reset_progress()
+
     def set_file_send_state(self, in_progress: bool) -> None:
         self.file_send_in_progress = in_progress
         if in_progress:
@@ -1161,6 +1488,7 @@ class ClientApp:
             messagebox.showerror("错误", "端口必须是数字")
             return
 
+        self.save_endpoints()
         self.connect_to_endpoint(ip_address, port_number, show_error=True)
 
     def connect_to_endpoint(self, ip_address: str, port_number: int, show_error: bool) -> bool:
@@ -1369,6 +1697,8 @@ class ClientApp:
             sent_bytes = 0
             log_step = 64 * 1024 * 1024
             next_log_threshold = log_step
+            last_ui_update = 0.0
+            self.root_window.after(0, lambda: self.update_progress(0.0, f"{path_obj.name} 0%"))
 
             with open(path_obj, "rb") as file_handle:
                 while True:
@@ -1378,9 +1708,18 @@ class ClientApp:
                     frame_socket.send_frame(FRAME_FILE_BYTES, chunk)
                     sent_bytes += len(chunk)
 
+                    progress = (sent_bytes / file_size * 100.0) if file_size > 0 else 100.0
+                    sent_text, total_text = self.format_progress_pair(sent_bytes, file_size)
+                    now = time.time()
+                    if now - last_ui_update >= 0.12 or sent_bytes >= file_size:
+                        last_ui_update = now
+                        label = f"{sent_text}/{total_text}"
+                        self.root_window.after(
+                            0,
+                            lambda p=progress, t=label: self.update_progress(p, t),
+                        )
+
                     if sent_bytes >= next_log_threshold or sent_bytes == file_size:
-                        progress = (sent_bytes / file_size * 100.0) if file_size > 0 else 100.0
-                        sent_text, total_text = self.format_progress_pair(sent_bytes, file_size)
                         self.log(f"文件传输进度 {progress:.1f}% ({sent_text}/{total_text})")
                         next_log_threshold += log_step
 
@@ -1390,8 +1729,10 @@ class ClientApp:
             ).encode("utf-8")
             frame_socket.send_frame(FRAME_JSON, done_payload)
             self.log(f"文件发送完成: {path_obj.name} ({self.format_size(file_size)})")
+            self.root_window.after(0, lambda: self.update_progress(100.0, "发送完成"))
         except Exception as send_error:
             self.log(f"文件发送失败: {send_error}")
+            self.root_window.after(0, lambda: self.reset_progress())
         finally:
             self.root_window.after(0, lambda: self.set_file_send_state(False))
 
@@ -1473,6 +1814,7 @@ class ClientApp:
             self.incoming_file_state = IncomingFileState(file_name, file_size, transfer_id, output_path)
             self.log(f"开始接收文件: {file_name} ({self.format_size(file_size)})")
             self.log(f"保存到: {output_path}")
+            self.root_window.after(0, lambda: self.update_progress(0.0, f"{file_name} 0%"))
             return
 
         if message_type == "file_done":
@@ -1488,6 +1830,7 @@ class ClientApp:
                     f"({received_text}/{total_text})"
                 )
                 self.log(f"接收文件路径: {self.incoming_file_state.output_path}")
+                self.root_window.after(0, lambda: self.update_progress(100.0, "接收完成"))
                 self.incoming_file_state = None
             return
 
@@ -1500,16 +1843,17 @@ class ClientApp:
             return
 
         self.incoming_file_state.append_bytes(payload_bytes)
+        received_size = self.incoming_file_state.received_size
+        expected_size = self.incoming_file_state.file_size
+        progress = (received_size / expected_size * 100.0) if expected_size > 0 else 100.0
+        now = time.time()
+        if now - self.last_receive_ui_update >= 0.12 or received_size >= expected_size:
+            self.last_receive_ui_update = now
+            received_text, total_text = self.format_progress_pair(received_size, expected_size)
+            label = f"{received_text}/{total_text}"
+            self.root_window.after(0, lambda p=progress, t=label: self.update_progress(p, t))
         if self.incoming_file_state.should_log_progress():
-            progress = (
-                self.incoming_file_state.received_size / self.incoming_file_state.file_size * 100.0
-                if self.incoming_file_state.file_size > 0
-                else 100.0
-            )
-            received_text, total_text = self.format_progress_pair(
-                self.incoming_file_state.received_size,
-                self.incoming_file_state.file_size,
-            )
+            received_text, total_text = self.format_progress_pair(received_size, expected_size)
             self.log(f"接收进度 {progress:.1f}% ({received_text}/{total_text})")
             self.incoming_file_state.mark_progress_logged()
 
@@ -1544,7 +1888,44 @@ class ClientApp:
             index += 1
 
 
+def acquire_single_instance() -> tuple[bool, object]:
+    if os.name != "nt" or ctypes is None:
+        return True, None
+    try:
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.CreateMutexW(None, 0, SINGLE_INSTANCE_MUTEX)
+        if not handle:
+            return True, None
+        if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
+            kernel32.CloseHandle(handle)
+            return False, None
+        return True, handle
+    except Exception:
+        return True, None
+
+
+def show_already_running_notice() -> None:
+    notice = tk.Tk()
+    notice.withdraw()
+    notice.attributes("-topmost", True)
+    messagebox.showwarning(
+        APP_TITLE,
+        "程序已经在运行中，不支持双开。\n\n"
+        "请切换到已打开的窗口继续使用，\n"
+        "避免“电脑-手机”和“手机-手机”会话混在一起。",
+    )
+    notice.destroy()
+
+
 def main() -> None:
+    acquired, mutex_handle = acquire_single_instance()
+    if not acquired:
+        show_already_running_notice()
+        return
+
     root_window = tk.Tk()
     app = ClientApp(root_window)
 
@@ -1557,7 +1938,14 @@ def main() -> None:
         root_window.destroy()
 
     root_window.protocol("WM_DELETE_WINDOW", on_close)
-    root_window.mainloop()
+    try:
+        root_window.mainloop()
+    finally:
+        if mutex_handle and ctypes is not None:
+            try:
+                ctypes.windll.kernel32.CloseHandle(mutex_handle)
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

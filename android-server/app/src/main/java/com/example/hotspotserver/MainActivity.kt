@@ -18,6 +18,7 @@ import android.provider.Settings
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -67,6 +68,11 @@ private const val DISCOVERY_RESPONSE_TYPE = "discover_hotspot_transfer_response"
 private const val DISCOVERY_BROADCAST_INTERVAL_MS = 1000L
 private const val PREFS_NAME = "hotspot_transfer"
 private const val PREF_RECEIVE_TREE_URI = "receive_tree_uri"
+private const val PREF_SERVER_PORT = "server_port"
+private const val PREF_CLIENT_IP = "client_ip"
+private const val PREF_CLIENT_PORT = "client_port"
+private const val PREF_AUTO_CONNECT = "auto_connect"
+private const val PROGRESS_UI_INTERVAL_MS = 120L
 
 private enum class TransferMode {
     PC_PHONE,
@@ -99,6 +105,7 @@ class MainActivity : AppCompatActivity() {
     private var clientDiscoveryInProgress: Boolean = false
     private var manualClientSearchUntilConnected: Boolean = false
     private var logAutoScrollEnabled: Boolean = false
+    private var lastProgressUiAt: Long = 0L
 
     private val sharedPrefs by lazy {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -157,6 +164,12 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         receiveTreeUri = sharedPrefs.getString(PREF_RECEIVE_TREE_URI, null)?.let { Uri.parse(it) }
+        binding.portEditText.setText(sharedPrefs.getString(PREF_SERVER_PORT, "5050"))
+        binding.serverIpEditText.setText(sharedPrefs.getString(PREF_CLIENT_IP, "192.168.43.1"))
+        binding.serverPortEditText.setText(sharedPrefs.getString(PREF_CLIENT_PORT, "5050"))
+        clientAutoConnectEnabled = sharedPrefs.getBoolean(PREF_AUTO_CONNECT, true)
+        binding.clientAutoConnectSwitch.isChecked = clientAutoConnectEnabled
+        setTransferProgress(false)
 
         binding.startButton.setOnClickListener { startServer() }
         binding.stopButton.setOnClickListener { stopServer() }
@@ -172,6 +185,7 @@ class MainActivity : AppCompatActivity() {
             if (!checked) {
                 manualClientSearchUntilConnected = false
             }
+            sharedPrefs.edit().putBoolean(PREF_AUTO_CONNECT, checked).apply()
             appendLog(if (checked) "自动连接已开启" else "自动连接已关闭")
         }
         binding.chooseReceiveFolderButton.setOnClickListener {
@@ -234,6 +248,56 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        Toast.makeText(this, getString(R.string.single_instance_hint), Toast.LENGTH_SHORT).show()
+    }
+
+    private fun setStatus(text: String) {
+        binding.statusTextView.text = text
+        val backgroundRes: Int
+        val textColor: Int
+        when {
+            text.contains("出错") || text.contains("失败") -> {
+                backgroundRes = R.drawable.bg_chip_error
+                textColor = getColor(R.color.danger)
+            }
+
+            text.contains("已连接") -> {
+                backgroundRes = R.drawable.bg_chip_success
+                textColor = getColor(R.color.success)
+            }
+
+            text.contains("监听中") || text.contains("启动中") -> {
+                backgroundRes = R.drawable.bg_chip_warning
+                textColor = getColor(R.color.warning)
+            }
+
+            else -> {
+                backgroundRes = R.drawable.bg_chip
+                textColor = getColor(R.color.chip_idle_text)
+            }
+        }
+        binding.statusTextView.setBackgroundResource(backgroundRes)
+        binding.statusTextView.setTextColor(textColor)
+    }
+
+    private fun setTransferProgress(visible: Boolean, percent: Int = 0, label: String = "") {
+        if (!visible) {
+            binding.progressBar.visibility = View.INVISIBLE
+            binding.progressTextView.visibility = View.INVISIBLE
+            binding.progressBar.progress = 0
+            binding.progressTextView.text = "空闲"
+            return
+        }
+        val clamped = percent.coerceIn(0, 100)
+        binding.progressBar.visibility = View.VISIBLE
+        binding.progressTextView.visibility = View.VISIBLE
+        binding.progressBar.progress = clamped
+        binding.progressTextView.text = if (label.isBlank()) "$clamped%" else "$clamped% · $label"
+    }
+
     private fun isServerModeActive(): Boolean {
         return transferMode == TransferMode.PC_PHONE || phoneRole == PhoneRole.SERVER
     }
@@ -252,19 +316,21 @@ class MainActivity : AppCompatActivity() {
         if (serverMode) {
             disconnectClientModeConnection(force = true)
             manualClientSearchUntilConnected = false
-            binding.statusTextView.text = if (session != null) {
-                "状态: 已连接"
-            } else if (acceptJob != null) {
-                "状态: 监听中"
-            } else {
-                "状态: 未启动"
-            }
+            setStatus(
+                if (session != null) {
+                    "状态: 已连接"
+                } else if (acceptJob != null) {
+                    "状态: 监听中"
+                } else {
+                    "状态: 未启动"
+                },
+            )
         } else {
             if (acceptJob != null) {
                 stopServer()
             }
             hideConnectionQr(logMessage = false)
-            binding.statusTextView.text = if (session != null) "状态: 客户端已连接" else "状态: 客户端未连接"
+            setStatus(if (session != null) "状态: 客户端已连接" else "状态: 客户端未连接")
         }
 
         updateClientConnectionUi()
@@ -413,6 +479,10 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        sharedPrefs.edit()
+            .putString(PREF_CLIENT_IP, ip)
+            .putString(PREF_CLIENT_PORT, port.toString())
+            .apply()
         connectToRemoteServer(ip, port, showError)
     }
 
@@ -447,7 +517,7 @@ class MainActivity : AppCompatActivity() {
         setSessionUiState(connected = true)
         updateClientConnectionUi()
         manualClientSearchUntilConnected = false
-        binding.statusTextView.text = "状态: 客户端已连接"
+        setStatus("状态: 客户端已连接")
 
         activityScope.launch(Dispatchers.IO) {
             newSession.sendJson(
@@ -475,7 +545,7 @@ class MainActivity : AppCompatActivity() {
 
         detachClient()
         if (isClientModeActive()) {
-            binding.statusTextView.text = "状态: 客户端未连接"
+            setStatus("状态: 客户端未连接")
         }
         updateClientConnectionUi()
     }
@@ -547,6 +617,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        sharedPrefs.edit().putString(PREF_SERVER_PORT, port.toString()).apply()
+
         val candidates = findDeviceIpv4Candidates()
         if (!hasUsableLanCandidate(candidates)) {
             appendLog("未检测到可用局域网，请先开启热点或连接同一 Wi-Fi")
@@ -555,7 +627,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         setRunningUiState(running = true)
-        binding.statusTextView.text = "状态: 启动中"
+        setStatus("状态: 启动中")
 
         acceptJob = activityScope.launch(Dispatchers.IO) {
             try {
@@ -567,7 +639,7 @@ class MainActivity : AppCompatActivity() {
                     if (currentCandidates.isNotEmpty()) {
                         appendLog("可用 IPv4: ${currentCandidates.joinToString { "${it.address}(${it.interfaceName})" }}")
                     }
-                    binding.statusTextView.text = "状态: 监听中 $port"
+                    setStatus("状态: 监听中 $port")
                     appendLog("服务端启动: 0.0.0.0:$port")
                 }
 
@@ -583,7 +655,7 @@ class MainActivity : AppCompatActivity() {
             } catch (serverError: Exception) {
                 withContext(Dispatchers.Main) {
                     appendLog("服务错误: ${serverError.message}")
-                    binding.statusTextView.text = "状态: 出错"
+                    setStatus("状态: 出错")
                 }
             } finally {
                 withContext(Dispatchers.Main) {
@@ -594,7 +666,7 @@ class MainActivity : AppCompatActivity() {
                     acceptJob = null
                     setRunningUiState(running = false)
                     if (session == null) {
-                        binding.statusTextView.text = "状态: 未启动"
+                        setStatus("状态: 未启动")
                     }
                 }
             }
@@ -610,7 +682,7 @@ class MainActivity : AppCompatActivity() {
         serverSocket = null
         detachClient()
         setRunningUiState(running = false)
-        binding.statusTextView.text = "状态: 未启动"
+        setStatus("状态: 未启动")
     }
 
     private fun attachClient(acceptedSocket: Socket) {
@@ -620,7 +692,7 @@ class MainActivity : AppCompatActivity() {
         setSessionUiState(connected = true)
 
         val remoteIp = acceptedSocket.inetAddress?.hostAddress ?: "unknown"
-        binding.statusTextView.text = "状态: 已连接 $remoteIp"
+        setStatus("状态: 已连接 $remoteIp")
         appendLog("客户端已连接: $remoteIp")
         stopDiscoveryBroadcaster()
         if (isQrVisible) {
@@ -670,13 +742,15 @@ class MainActivity : AppCompatActivity() {
             withContext(Dispatchers.Main) {
                 if (session === activeSession) {
                     detachClient()
-                    binding.statusTextView.text = if (isServerModeActive() && acceptJob != null) {
-                        "状态: 监听中"
-                    } else if (isClientModeActive()) {
-                        "状态: 客户端未连接"
-                    } else {
-                        "状态: 未启动"
-                    }
+                    setStatus(
+                        if (isServerModeActive() && acceptJob != null) {
+                            "状态: 监听中"
+                        } else if (isClientModeActive()) {
+                            "状态: 客户端未连接"
+                        } else {
+                            "状态: 未启动"
+                        },
+                    )
                     updateClientConnectionUi()
                 }
             }
@@ -745,6 +819,7 @@ class MainActivity : AppCompatActivity() {
                 withContext(Dispatchers.Main) {
                     appendLog("开始接收文件: $fileName (${formatSize(fileSize)})")
                     appendLog("保存到: ${destination.displayPath}")
+                    setTransferProgress(true, 0, "$fileName · ${formatSize(fileSize)}")
                 }
             }
 
@@ -758,6 +833,7 @@ class MainActivity : AppCompatActivity() {
                         val (receivedText, totalText) = formatProgressPair(state.receivedSize, state.expectedSize)
                         appendLog("文件接收完成: ${state.outputDisplayName} ($receivedText/$totalText)")
                         appendLog("接收文件路径: ${state.outputDisplayPath}")
+                        setTransferProgress(false)
                     }
                 }
             }
@@ -777,13 +853,23 @@ class MainActivity : AppCompatActivity() {
             return
         }
         state.append(payload)
+        val progress = if (state.expectedSize > 0) {
+            state.receivedSize * 100.0 / state.expectedSize.toDouble()
+        } else {
+            100.0
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastProgressUiAt >= PROGRESS_UI_INTERVAL_MS ||
+            (state.expectedSize > 0 && state.receivedSize >= state.expectedSize)
+        ) {
+            lastProgressUiAt = now
+            withContext(Dispatchers.Main) {
+                val (receivedText, totalText) = formatProgressPair(state.receivedSize, state.expectedSize)
+                setTransferProgress(true, progress.toInt(), "$receivedText/$totalText")
+            }
+        }
         if (state.shouldLogProgress()) {
             withContext(Dispatchers.Main) {
-                val progress = if (state.expectedSize > 0) {
-                    state.receivedSize * 100.0 / state.expectedSize.toDouble()
-                } else {
-                    100.0
-                }
                 val (receivedText, totalText) = formatProgressPair(state.receivedSize, state.expectedSize)
                 appendLog("接收进度 ${"%.1f".format(Locale.getDefault(), progress)}% ($receivedText/$totalText)")
             }
@@ -877,12 +963,31 @@ class MainActivity : AppCompatActivity() {
                         throw IOException("无法打开文件")
                     }
                     val buffer = ByteArray(64 * 1024)
+                    var sentBytes = 0L
+                    var lastUiAt = 0L
+                    withContext(Dispatchers.Main) {
+                        setTransferProgress(true, 0, "${fileInfo.displayName} · ${formatSize(fileInfo.sizeBytes)}")
+                    }
                     while (true) {
                         val readSize = inputStream.read(buffer)
                         if (readSize <= 0) {
                             break
                         }
                         activeSession.sendFrame(FRAME_FILE_BYTES, buffer.copyOf(readSize))
+                        sentBytes += readSize.toLong()
+                        val now = System.currentTimeMillis()
+                        if (now - lastUiAt >= PROGRESS_UI_INTERVAL_MS) {
+                            lastUiAt = now
+                            val percent = if (fileInfo.sizeBytes > 0) {
+                                (sentBytes * 100 / fileInfo.sizeBytes).toInt()
+                            } else {
+                                0
+                            }
+                            val (sentText, totalText) = formatProgressPair(sentBytes, fileInfo.sizeBytes)
+                            withContext(Dispatchers.Main) {
+                                setTransferProgress(true, percent, "$sentText/$totalText")
+                            }
+                        }
                     }
                 }
 
@@ -895,11 +1000,13 @@ class MainActivity : AppCompatActivity() {
                 )
 
                 withContext(Dispatchers.Main) {
-                    appendLog("文件发送完成: ${fileInfo.displayName} (${fileInfo.sizeBytes} bytes)")
+                    appendLog("文件发送完成: ${fileInfo.displayName} (${formatSize(fileInfo.sizeBytes)})")
+                    setTransferProgress(false)
                 }
             } catch (sendError: Exception) {
                 withContext(Dispatchers.Main) {
                     appendLog("文件发送失败: ${sendError.message}")
+                    setTransferProgress(false)
                 }
             }
         }

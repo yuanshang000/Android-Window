@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>热点传输 Hotspot Transfer · 手机 ⇄ 电脑 局域网直连</title>
+<meta name="description" content="Hotspot Transfer 是一个免登录、免流量、局域网直连的传输工具：电脑 ⇄ 手机、手机 ⇄ 手机，支持文件、文本、剪贴板，扫码即连。开源免费。" />
+<link rel="icon" href="assets/app-icon.png" />
+<meta property="og:title" content="热点传输 Hotspot Transfer" />
+<meta property="og:description" content="电脑 ⇄ 手机 / 手机 ⇄ 手机 的局域网直连传输工具，免登录、免流量、扫码即连。" />
+<meta property="og:image" content="assets/app-icon.png" />
+<style>
+  :root {
+    --brand: #2563eb;
+    --brand-dark: #1d4ed8;
+    --indigo: #6366f1;
+    --bg: #f6f8fc;
+    --card: #ffffff;
+    --text: #0f172a;
+    --muted: #64748b;
+    --border: #e2e8f0;
+    --success: #15803d;
+    --radius: 18px;
+    --shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI",
+      "PingFang SC", "Hiragino Sans GB", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  a { color: var(--brand); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { width: min(1120px, 92vw); margin: 0 auto; }
+
+  .nav {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    backdrop-filter: blur(12px);
+    background: rgba(255, 255, 255, 0.82);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .nav-inner { display: flex; align-items: center; gap: 12px; height: 62px; }
+  .nav-logo { display: flex; align-items: center; gap: 10px; font-weight: 700; color: var(--text); }
+  .nav-logo img { width: 30px; height: 30px; border-radius: 9px; }
+  .nav-logo:hover { text-decoration: none; }
+  .nav-links { margin-left: auto; display: flex; align-items: center; gap: 20px; }
+  .nav-links a { color: var(--muted); font-size: 14px; }
+  .nav-links a:hover { color: var(--brand); text-decoration: none; }
+
+  .hero {
+    background:
+      radial-gradient(900px 400px at 12% -10%, rgba(99, 102, 241, 0.22), transparent 65%),
+      radial-gradient(760px 380px at 92% 0%, rgba(37, 99, 235, 0.20), transparent 60%),
+      linear-gradient(180deg, #ffffff 0%, var(--bg) 100%);
+    padding: 66px 0 54px;
+  }
+
+  .hero-grid { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 48px; align-items: center; }
+
+  .badge {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 6px 14px; border-radius: 999px;
+    background: rgba(37, 99, 235, 0.1);
+    color: var(--brand-dark); font-size: 13px; font-weight: 600;
+  }
+
+  .badge .dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: var(--success);
+    box-shadow: 0 0 0 4px rgba(21, 128, 61, 0.14);
+  }
+
+  h1 {
+    font-size: clamp(30px, 4.4vw, 46px);
+    line-height: 1.22; letter-spacing: -0.02em;
+    margin: 18px 0 14px;
+  }
+
+  .grad {
+    background: linear-gradient(120deg, var(--brand), var(--indigo));
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+
+  .hero p.lead { font-size: 17px; color: var(--muted); margin: 0 0 26px; max-width: 46ch; }
+  .actions { display: flex; flex-wrap: wrap; gap: 12px; }
+
+  .btn {
+    display: inline-flex; align-items: center; gap: 10px;
+    padding: 13px 22px; border-radius: 13px;
+    font-weight: 600; font-size: 15px;
+    border: 1px solid transparent;
+    transition: transform 0.14s ease, box-shadow 0.14s ease;
+  }
+
+  .btn:hover { text-decoration: none; transform: translateY(-1px); }
+  .btn-primary {
+    background: linear-gradient(135deg, var(--brand), var(--indigo));
+    color: #fff; box-shadow: 0 10px 22px rgba(37, 99, 235, 0.28);
+  }
+  .btn-primary:hover { box-shadow: 0 14px 28px rgba(37, 99, 235, 0.34); }
+  .btn-ghost {
+    background: #fff; color: var(--text);
+    border-color: var(--border);
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
+  }
+  .btn svg { flex: none; }
+  .hero-note { margin-top: 16px; font-size: 13px; color: var(--muted); }
+
+  .preview { position: relative; }
+  .window-mock {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 16px; box-shadow: var(--shadow); overflow: hidden;
+  }
+  .mock-bar {
+    display: flex; align-items: center; gap: 8px;
+    padding: 11px 14px;
+    background: linear-gradient(135deg, var(--brand), var(--indigo));
+    color: #fff; font-size: 12.5px; font-weight: 600;
+  }
+  .mock-dots { display: flex; gap: 5px; margin-left: auto; opacity: 0.85; }
+  .mock-dots i { width: 8px; height: 8px; border-radius: 50%; background: rgba(255,255,255,0.65); display: block; }
+  .mock-body { padding: 14px; display: grid; gap: 10px; background: #fbfcff; }
+  .mock-card { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
+  .mock-label {
+    font-size: 10.5px; font-weight: 700; letter-spacing: 0.04em;
+    color: var(--muted); text-transform: uppercase; margin-bottom: 8px;
+  }
+  .mock-row { display: flex; gap: 8px; align-items: center; }
+  .mock-chip { font-size: 11px; padding: 5px 11px; border-radius: 999px; background: #dbeafe; color: #1e3a8a; font-weight: 700; }
+  .mock-chip.ok { background: #dcfce7; color: var(--success); }
+  .mock-field {
+    flex: 1; font-family: ui-monospace, "Consolas", monospace; font-size: 11.5px;
+    padding: 8px 10px; border: 1px solid var(--border); border-radius: 9px;
+    background: #f8fafc; color: #334155;
+  }
+  .mock-btn { font-size: 11.5px; font-weight: 600; padding: 8px 14px; border-radius: 9px; background: var(--brand); color: #fff; white-space: nowrap; }
+  .mock-btn.light { background: #eef2ff; color: var(--brand-dark); }
+  .mock-progress { height: 7px; border-radius: 999px; background: #e2e8f0; overflow: hidden; margin-top: 10px; }
+  .mock-progress > span { display: block; height: 100%; width: 62%; border-radius: 999px; background: linear-gradient(90deg, var(--brand), var(--indigo)); }
+  .mock-caption { margin-top: 8px; font-size: 10.5px; color: var(--muted); display: flex; justify-content: space-between; }
+
+  .float-phone {
+    position: absolute; right: -14px; bottom: -26px; width: 148px;
+    background: #fff; border: 1px solid var(--border); border-radius: 22px;
+    box-shadow: 0 18px 36px rgba(15, 23, 42, 0.16); padding: 10px 9px 12px;
+  }
+  .float-phone .notch { width: 42px; height: 5px; border-radius: 999px; background: #e2e8f0; margin: 0 auto 10px; }
+  .mini-card {
+    background: #f8fafc; border-radius: 10px; padding: 8px; margin-bottom: 7px;
+    font-size: 10.5px; color: #334155;
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  }
+  .mini-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--success); flex: none; }
+
+  section { padding: 62px 0; }
+  .section-head { text-align: center; max-width: 62ch; margin: 0 auto 40px; }
+  .section-head h2 { font-size: clamp(23px, 3vw, 31px); letter-spacing: -0.015em; margin: 0 0 10px; }
+  .section-head p { color: var(--muted); margin: 0; }
+
+  .grid { display: grid; gap: 16px; }
+  .grid-3 { grid-template-columns: repeat(3, 1fr); }
+  .grid-2 { grid-template-columns: repeat(2, 1fr); }
+
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 24px; box-shadow: 0 2px 10px rgba(15, 23, 42, 0.03);
+    transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+  }
+  .card:hover { transform: translateY(-3px); box-shadow: var(--shadow); border-color: #c7d2fe; }
+  .card h3 { margin: 14px 0 8px; font-size: 16.5px; }
+  .card p { margin: 0; color: var(--muted); font-size: 14.5px; }
+
+  .icon {
+    width: 42px; height: 42px; border-radius: 12px;
+    display: grid; place-items: center;
+    background: linear-gradient(135deg, rgba(37, 99, 235, 0.12), rgba(99, 102, 241, 0.16));
+    color: var(--brand-dark);
+  }
+
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; counter-reset: step; }
+  .step {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 22px; position: relative;
+  }
+  .step::before {
+    counter-increment: step; content: counter(step);
+    position: absolute; top: -13px; left: 22px;
+    width: 28px; height: 28px; border-radius: 50%;
+    display: grid; place-items: center;
+    font-size: 13px; font-weight: 700; color: #fff;
+    background: linear-gradient(135deg, var(--brand), var(--indigo));
+    box-shadow: 0 6px 14px rgba(37, 99, 235, 0.28);
+  }
+  .step h3 { margin: 8px 0 6px; font-size: 15.5px; }
+  .step p { margin: 0; color: var(--muted); font-size: 14px; }
+
+  .download {
+    background: linear-gradient(135deg, #1e3a8a 0%, #312e81 55%, #4c1d95 100%);
+    color: #fff; border-radius: 26px; padding: 46px 40px;
+    display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 32px; align-items: center;
+  }
+  .download h2 { margin: 0 0 10px; font-size: clamp(22px, 3vw, 30px); }
+  .download p { margin: 0 0 22px; color: #c7d2fe; font-size: 14.5px; }
+  .dl-list { display: grid; gap: 12px; }
+  .dl-item {
+    display: flex; align-items: center; gap: 14px;
+    padding: 14px 16px; border-radius: 14px;
+    background: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: #fff; transition: background 0.15s ease;
+  }
+  .dl-item:hover { background: rgba(255, 255, 255, 0.16); text-decoration: none; }
+  .dl-item .name { font-weight: 600; font-size: 14.5px; }
+  .dl-item .meta { font-size: 12px; color: #c7d2fe; }
+  .dl-item .arrow { margin-left: auto; opacity: 0.8; }
+  .dl-note { font-size: 12.5px; color: #c7d2fe; margin-top: 16px; }
+  .dl-note code { background: rgba(255, 255, 255, 0.14); padding: 2px 7px; border-radius: 6px; font-size: 12px; }
+
+  details {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 14px; padding: 16px 20px; margin-bottom: 10px;
+  }
+  details[open] { border-color: #c7d2fe; }
+  summary {
+    cursor: pointer; font-weight: 600; font-size: 15px;
+    list-style: none; display: flex; align-items: center; gap: 10px;
+  }
+  summary::-webkit-details-marker { display: none; }
+  summary::before { content: "＋"; color: var(--brand); font-weight: 700; }
+  details[open] summary::before { content: "－"; }
+  details p { margin: 10px 0 0; color: var(--muted); font-size: 14.5px; }
+  details code { background: #f1f5f9; padding: 2px 6px; border-radius: 5px; font-size: 12.5px; }
+
+  footer { border-top: 1px solid var(--border); padding: 34px 0 46px; color: var(--muted); font-size: 13.5px; }
+  .foot-inner { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; justify-content: space-between; }
+  .foot-links { display: flex; gap: 18px; }
+
+  @media (max-width: 900px) {
+    .hero-grid, .download, .grid-3, .grid-2, .steps { grid-template-columns: 1fr; }
+    .float-phone { position: static; width: auto; margin-top: 14px; }
+    .download { padding: 32px 22px; }
+    .nav-links a:not(.nav-keep) { display: none; }
+    section { padding: 46px 0; }
+  }
+</style>
+</head>
+<body>
+
+<nav class="nav">
+  <div class="wrap nav-inner">
+    <a class="nav-logo" href="./">
+      <img src="assets/app-icon.png" alt="热点传输" />
+      <span>热点传输</span>
+    </a>
+    <div class="nav-links">
+      <a href="#features">功能</a>
+      <a href="#how">使用流程</a>
+      <a href="#download">下载</a>
+      <a href="#faq">常见问题</a>
+      <a class="nav-keep" href="https://github.com/yuanshang000/Android-Window" target="_blank" rel="noopener">GitHub</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap hero-grid">
+    <div>
+      <span class="badge"><span class="dot"></span> 开源免费 · 免登录 · 不经过服务器</span>
+      <h1>手机与电脑之间<br /><span class="grad">不用数据线，也不用网盘</span></h1>
+      <p class="lead">
+        Hotspot Transfer 让同一热点或同一 Wi-Fi 下的设备直接互联：电脑传手机、手机传电脑，
+        手机之间也能互传。文件、文本、剪贴板一次搞定，扫码即连。
+      </p>
+      <div class="actions">
+        <a class="btn btn-primary" href="https://github.com/yuanshang000/Android-Window/releases/latest" target="_blank" rel="noopener">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 12 5 5 5-5"/><path d="M5 21h14"/></svg>
+          立即下载
+        </a>
+        <a class="btn btn-ghost" href="https://github.com/yuanshang000/Android-Window" target="_blank" rel="noopener">
+          <svg width="18" height="18" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+          查看源码
+        </a>
+      </div>
+      <p class="hero-note">支持 Android 7.0+ 与 Windows 10/11 · 无需注册账号 · 数据只在局域网内传输</p>
+    </div>
+
+    <div class="preview">
+      <div class="window-mock">
+        <div class="mock-bar">
+          <span>热点传输 · Windows</span>
+          <span class="mock-dots"><i></i><i></i><i></i></span>
+        </div>
+        <div class="mock-body">
+          <div class="mock-card">
+            <div class="mock-label">连接</div>
+            <div class="mock-row">
+              <span class="mock-field">192.168.43.1</span>
+              <span class="mock-field" style="max-width:78px">5050</span>
+              <span class="mock-btn">连接</span>
+            </div>
+            <div class="mock-row" style="margin-top:9px">
+              <span class="mock-btn light">一键连接</span>
+              <span class="mock-btn light">扫码连接</span>
+              <span class="mock-chip ok" style="margin-left:auto">已连接</span>
+            </div>
+          </div>
+          <div class="mock-card">
+            <div class="mock-label">传输</div>
+            <div class="mock-row">
+              <span class="mock-btn">发送文件</span>
+              <span class="mock-btn light">发送剪贴板</span>
+              <span class="mock-btn light">发送消息</span>
+            </div>
+            <div class="mock-progress"><span></span></div>
+            <div class="mock-caption"><span>movie.mkv</span><span>62% · 1.4G/2.3G</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="float-phone">
+        <div class="notch"></div>
+        <div class="mini-card"><span>movie.mkv</span><span class="mini-dot"></span></div>
+        <div class="mini-card"><span>已连接 · 监听中</span><span class="mini-dot"></span></div>
+        <div class="mini-card"><span>接收目录 · Download</span></div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<section id="features">
+  <div class="wrap">
+    <div class="section-head">
+      <h2>为「就在旁边」的传输而做</h2>
+      <p>不用加好友、不用上传云端、不用登录账号，同一局域网内直连，速度取决于你的路由器。</p>
+    </div>
+
+    <div class="grid grid-3">
+      <div class="card">
+        <div class="icon"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M13 2v7h7"/></svg></div>
+        <h3>大文件直传</h3>
+        <p>按帧分块传输，几 GB 的视频也不怕。发送端与接收端都有实时进度条，不再“看起来没反应”。</p>
+      </div>
+
+      <div class="card">
+        <div class="icon"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></div>
+        <h3>剪贴板同步</h3>
+        <p>一段链接、一串验证码，点一下就送到对方设备的剪贴板，省去在手机上手打的麻烦。</p>
+      </div>
+
+      <div class="card">
+        <div class="icon"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM18 18h3v3h-3z"/></svg></div>
+        <h3>扫码即连</h3>
+        <p>手机端生成二维码，电脑用摄像头或屏幕框选扫描，免去手输 IP。也支持一键发现同网段服务。</p>
+      </div>
+
+      <div class="card">
+        <div class="icon"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M16 3h3a2 2 0 0 1 2 2v3"/><path d="M8 21H5a2 2 0 0 1-2-2v-3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/><circle cx="12" cy="12" r="3"/></svg></div>
+        <h3>双向对等</h3>
+        <p>谁连接谁并不重要：连上之后两端都能主动发文件、发消息，服务端模式同样可以主动发送。</p>
+      </div>
+
+      <div class="card">
+        <div class="icon"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5l3 2"/></svg></div>
+        <h3>单开保护</h3>
+        <p>同一台设备只允许运行一个实例。再次打开会提示“已经在运行”，避免多窗口把「电脑-手机」和「手机-手机」会话搞混。</p>
+      </div>
+
+      <div class="card">
+        <div class="icon"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 4 6v6c0 5 3.4 9.2 8 10 4.6-.8 8-5 8-10V6z"/><path d="m9 12 2 2 4-4"/></svg></div>
+        <h3>不落云端</h3>
+        <p>没有中转服务器、没有账号体系，文件只在你自己的局域网里走。接收目录可自定义，重名自动加序号。</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="how" style="padding-top: 8px;">
+  <div class="wrap">
+    <div class="section-head">
+      <h2>三步就能传完</h2>
+      <p>手机开热点、或让两台设备连同一个 Wi-Fi，剩下的交给自动发现。</p>
+    </div>
+
+    <div class="steps">
+      <div class="step">
+        <h3>连上同一个网络</h3>
+        <p>电脑连接手机热点，或手机与电脑连同一个路由器。确认双方拿到 192.168.x.x 之类的局域网地址。</p>
+      </div>
+      <div class="step">
+        <h3>手机端开始监听</h3>
+        <p>打开 App 保持默认端口 5050，点击「启动服务」。状态变为「监听中」后即可被连接。</p>
+      </div>
+      <div class="step">
+        <h3>电脑端连接并互传</h3>
+        <p>电脑端选「一键连接」自动发现，或「扫码连接」扫手机二维码。连上后双方便可互发文件、消息与剪贴板。</p>
+      </div>
+    </div>
+
+    <div class="grid grid-2" style="margin-top: 16px;">
+      <div class="card">
+        <h3 style="margin-top:0">电脑 ↔ 手机</h3>
+        <p>手机作为服务端，电脑作为客户端。最常用的场景：把电脑里的安装包、素材、日志丢到手机，或者反过来。</p>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">手机 ↔ 手机</h3>
+        <p>两台手机都装 App，一台选「手机-手机 · 服务端」，另一台选「客户端」并一键连接，即可互传。</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="download" style="padding-top: 8px;">
+  <div class="wrap">
+    <div class="download">
+      <div>
+        <h2>下载并开始传输</h2>
+        <p>所有安装包都构建在 GitHub Releases 上，源码同步开源。下载后在系统设置里允许「未知来源安装」即可。</p>
+        <a class="btn btn-primary" style="background:#fff;color:#1e3a8a;box-shadow:none" href="https://github.com/yuanshang000/Android-Window/releases/latest" target="_blank" rel="noopener">
+          前往 Releases 下载最新版本
+        </a>
+        <p class="dl-note">
+          想自己构建？克隆仓库后：<code>./gradlew :app:assembleDebug</code> 生成 APK；
+          <code>python client.py</code> 直接运行电脑端，或用 PyInstaller 打包成 EXE。
+        </p>
+      </div>
+
+      <div class="dl-list">
+        <a class="dl-item" href="https://github.com/yuanshang000/Android-Window/releases/latest/download/app-debug.apk" target="_blank" rel="noopener">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" style="flex:none"><path d="M17.6 9.48l1.84-3.18a.4.4 0 0 0-.15-.53.4.4 0 0 0-.53.15l-1.86 3.21A11.3 11.3 0 0 0 12 8.05c-1.7 0-3.3.4-4.9.98L5.24 5.92a.4.4 0 0 0-.53-.15.4.4 0 0 0-.15.53L6.4 9.48A10.5 10.5 0 0 0 1.5 18h21a10.5 10.5 0 0 0-4.9-8.52ZM7 15.2a1.2 1.2 0 1 1 0-2.4 1.2 1.2 0 0 1 0 2.4Zm10 0a1.2 1.2 0 1 1 0-2.4 1.2 1.2 0 0 1 0 2.4Z"/></svg>
+          <span>
+            <span class="name">Android APK</span><br />
+            <span class="meta">app-debug.apk · Android 7.0+</span>
+          </span>
+          <span class="arrow">↓</span>
+        </a>
+
+        <a class="dl-item" href="https://github.com/yuanshang000/Android-Window/releases/latest/download/HotspotTransferClient.exe" target="_blank" rel="noopener">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" style="flex:none"><path d="M3 4.5 10.2 3.4v7.9H3zM11.2 3.3 21 1.9v9.4h-9.8zM3 12.4h7.2v7.9L3 19.4zM11.2 12.4H21v9.4l-9.8-1.3z"/></svg>
+          <span>
+            <span class="name">Windows 客户端</span><br />
+            <span class="meta">HotspotTransferClient.exe · 免安装</span>
+          </span>
+          <span class="arrow">↓</span>
+        </a>
+
+        <a class="dl-item" href="https://github.com/yuanshang000/Android-Window" target="_blank" rel="noopener">
+          <svg width="22" height="22" viewBox="0 0 16 16" fill="currentColor" style="flex:none"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+          <span>
+            <span class="name">源代码</span><br />
+            <span class="meta">yuanshang000/Android-Window</span>
+          </span>
+          <span class="arrow">↗</span>
+        </a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="faq" style="padding-top: 8px;">
+  <div class="wrap" style="max-width: 860px;">
+    <div class="section-head">
+      <h2>常见问题</h2>
+      <p>连不上通常只有一个原因：两端不在同一个局域网。</p>
+    </div>
+
+    <details open>
+      <summary>电脑连不上手机怎么办？</summary>
+      <p>先确认电脑已经连上手机热点（或与手机处于同一 Wi-Fi），手机端状态是「监听中」，并且两端端口一致（默认 5050）。仍不通时，试试点「扫码连接」或手动输入手机显示的局域网 IP，不要填 4G/5G 的蜂窝地址。</p>
+    </details>
+
+    <details>
+      <summary>为什么提示“程序已经在运行”？</summary>
+      <p>这是单开保护：同一台电脑（或同一台手机）只允许运行一个实例，避免同时建立多个会话、把「电脑-手机」与「手机-手机」的连接搞混。切换到已经打开的窗口继续使用即可；Windows 端关闭主窗口后即可再次启动。</p>
+    </details>
+
+    <details>
+      <summary>传输大文件时界面像卡住了？</summary>
+      <p>文件是在后台线程分块发送的，界面不会真的卡死。现在发送端和接收端都有进度条与日志，可以对照进度确认仍在传输。</p>
+    </details>
+
+    <details>
+      <summary>接收到的文件存在哪里？</summary>
+      <p>Android 默认保存在 <code>/storage/emulated/0/Download</code>，可在 App 内改成任意目录。Windows 默认保存在当前用户的「下载」文件夹，同样可以自定义。遇到同名文件会自动加 <code>_1</code>、<code>_2</code> 后缀，不会覆盖原文件。</p>
+    </details>
+
+    <details>
+      <summary>需要联网或注册账号吗？</summary>
+      <p>都不需要。传输完全在局域网内点对点进行，没有中转服务器，也不收集任何账号信息。App 只申请网络、相机（扫码）与存储（保存文件）权限。</p>
+    </details>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap foot-inner">
+    <div>热点传输 Hotspot Transfer · 开源免费的局域网直连传输工具</div>
+    <div class="foot-links">
+      <a href="https://github.com/yuanshang000/Android-Window" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/yuanshang000/Android-Window/releases" target="_blank" rel="noopener">Releases</a>
+      <a href="https://github.com/yuanshang000/Android-Window/issues" target="_blank" rel="noopener">反馈问题</a>
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>
